@@ -84,6 +84,9 @@ func formatDuration(ms int64) string {
 
 // NewParallelRunner creates a parallel runner with multiple device workers.
 func NewParallelRunner(workers []DeviceWorker, config RunnerConfig) *ParallelRunner {
+	// Several devices share one terminal: a pause on one would hold the
+	// others' prompts and input, so parallel runs never pause.
+	config.Pauser = nil
 	return &ParallelRunner{
 		workers: workers,
 		config:  config,
@@ -96,6 +99,8 @@ func (pr *ParallelRunner) Run(ctx context.Context, flows []flow.Flow) (*RunResul
 	if len(pr.workers) == 0 {
 		return nil, fmt.Errorf("no workers available")
 	}
+	// Split suite files (suite: true) as the sequential runner does
+	flows = expandSuites(flows)
 
 	// Read the previous run's timings before the skeleton below overwrites
 	// the report this reads.
@@ -136,6 +141,11 @@ func (pr *ParallelRunner) Run(ctx context.Context, flows []flow.Flow) (*RunResul
 	var resultsMu sync.Mutex
 
 	totalFlows := len(flows)
+
+	// executionOrder: a stopped sequence skips its flows in the first round
+	// only, so a retry round still reruns the flow that failed.
+	gate := newSequenceGate()
+	firstRound := true
 
 	// runRound runs the given flows across the workers and waits for them.
 	runRound := func(order []int) {
@@ -229,11 +239,21 @@ func (pr *ParallelRunner) Run(ctx context.Context, flows []flow.Flow) (*RunResul
 
 				// Process flows from queue
 				for item := range workQueue {
+					if firstRound {
+						if skipped, ok := gate.skip(&item.flow, &flowDetails[item.index], indexWriter); ok {
+							resultsMu.Lock()
+							results[item.index] = skipped
+							resultsMu.Unlock()
+							continue
+						}
+					}
+
 					// Update flow detail with actual device
 					flowDetails[item.index].Device = deviceInfo
 
 					// Execute flow
 					result := runner.executeFlow(ctx, item.flow, &flowDetails[item.index], indexWriter, item.index, totalFlows)
+					gate.record(&item.flow, result)
 					// Tag with the worker that produced it so cloud reporting can
 					// filter to only the flows this worker ran.
 					result.SessionID = w.SessionID
@@ -252,7 +272,10 @@ func (pr *ParallelRunner) Run(ctx context.Context, flows []flow.Flow) (*RunResul
 
 	// Longest known flow first so the slowest work is not picked up last
 	// (see longestFirst).
-	runRound(longestFirst(flows, priorDurations))
+	// executionOrder's flows go out first, in their listed order. Across
+	// several devices that is the order they start in, not a strict one.
+	runRound(sequenceFirst(flows, longestFirst(flows, priorDurations)))
+	firstRound = false
 	if retries != nil {
 		retries.run(ctx, results, indexWriter, runRound)
 	}
@@ -269,10 +292,14 @@ func (pr *ParallelRunner) Run(ctx context.Context, flows []flow.Flow) (*RunResul
 	wallClockDuration := time.Since(startTime).Milliseconds()
 
 	// Mark run as complete
-	indexWriter.End()
+	cancelled := endRun(ctx, indexWriter)
 
 	// Build result using the same logic as single-device runner
-	return pr.buildRunResult(results, wallClockDuration), nil
+	result := pr.buildRunResult(results, wallClockDuration)
+	if cancelled {
+		failCancelledRun(result)
+	}
+	return result, nil
 }
 
 // buildRunResult aggregates flow results into a run result.

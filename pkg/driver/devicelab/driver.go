@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -119,6 +118,10 @@ type Driver struct {
 	// mid-flow death can be explained rather than surfacing as "not found".
 	currentAppID string
 
+	// pageWait stands in for the page's wait helpers in tests; nil asks the
+	// page over CDP.
+	pageWait func(helper string, sel flow.Selector, waitMs int) (bool, error)
+
 	// Parent context for element-finding operations (nil = context.Background())
 	ctx context.Context
 
@@ -132,9 +135,21 @@ type Driver struct {
 	// Set after a successful tap; back/pressKey settle first when it is set
 	lastStepWasTap bool
 
+	// Set after a successful swipe or scroll and kept until the next step
+	// that acts on the screen, which settles first
+	swipeUnsettled bool
+
+	// Content hash of the screen the last tap/swipe settle ran out on; the
+	// next settle on that screen uses the short stuckSettleCap
+	stuckScreen      uint64
+	stuckScreenKnown bool
+
 	// The element the last step tapped, while the next inputText may be
 	// meant for it (nil after any other step)
 	lastTapped *core.ElementInfo
+	// lastTappedSel is the selector of that tap, to read where the element
+	// is now when the keyboard has moved it.
+	lastTappedSel *flow.Selector
 
 	// Permissions each app declares, read once per run (nil: unreadable)
 	declaredPerms map[string]map[string]bool
@@ -157,6 +172,11 @@ type Driver struct {
 	cachedActivities map[string]string // appID -> activity
 	cachedScreenW    int               // physical display width  (from `wm size`)
 	cachedScreenH    int               // physical display height (from `wm size`)
+
+	// rotation is the display rotation (0-3) the last setOrientation left,
+	// when rotated is set. Before one, the sizes are as read at session start.
+	rotation int
+	rotated  bool
 
 	// CDP state from background push events (nil = not wired)
 	cdpStateFunc func() *core.CDPInfo
@@ -409,10 +429,11 @@ func (d *Driver) SetWebViewForwarder(forwarder CDPForwarder) {
 	d.webView = newWebViewManager(forwarder)
 }
 
-// Close cleans up resources (WebView CDP connection, ADB forwards).
+// Close cleans up resources (WebView CDP connection, ADB forwards) and closes
+// the Chrome tabs the runner opened.
 func (d *Driver) Close() {
 	if d.webView != nil {
-		d.webView.disconnect()
+		d.webView.closeOpenedTabs()
 	}
 }
 
@@ -425,21 +446,40 @@ func (d *Driver) CDPState() *core.CDPInfo {
 	return nil
 }
 
-// screenSize returns cached screen dimensions from PlatformInfo.
+// screenSize returns the size percentage points, swipes and scrolls are
+// worked out from: the whole display, as Maestro reads it (getRealMetrics),
+// turned to the orientation setOrientation left. The size the agent reports
+// at session start leaves out the system bars (1080x2138 of a 1080x2340
+// Pixel 4a), which put `50%` about 100 px above Maestro's; it is the fallback
+// when `wm size` can't be read.
 func (d *Driver) screenSize() (int, int, error) {
+	if w, h, ok := d.physicalScreenSize(); ok {
+		return w, h, nil
+	}
 	if d.info != nil && d.info.ScreenWidth > 0 && d.info.ScreenHeight > 0 {
 		return d.info.ScreenWidth, d.info.ScreenHeight, nil
 	}
 	return 0, 0, fmt.Errorf("screen dimensions not available")
 }
 
-// physicalScreenSize returns the full physical display size (e.g. 1080x2340 from
-// `wm size`), cached for the session. Unlike screenSize() — which returns the
-// on-device-reported USABLE size (it can exclude the status bar, e.g. 1080x2204) —
-// this matches the coordinate space of the accessibility hierarchy (whose root spans
-// the full display), so it is the correct reference for on-screen geometry checks
-// against element bounds. Returns ok=false if it cannot be determined.
+// physicalScreenSize returns the full physical display size (e.g. 1080x2340
+// from `wm size`), cached for the session. Unlike the size the agent reports
+// (the usable size, which can leave out the system bars, e.g. 1080x2204), it
+// matches the coordinate space of the accessibility hierarchy, whose root
+// spans the full display, so it is the reference for on-screen geometry
+// checks against element bounds. `wm size` does not turn with the display, so after a
+// setOrientation the size is turned to the rotation it left (2340x1080 in
+// landscape). Returns ok=false if it cannot be determined.
 func (d *Driver) physicalScreenSize() (int, int, bool) {
+	w, h, ok := d.naturalScreenSize()
+	if ok && d.rotated {
+		w, h = core.RotateSize(w, h, d.rotation)
+	}
+	return w, h, ok
+}
+
+// naturalScreenSize is the display size from `wm size`, at rotation 0.
+func (d *Driver) naturalScreenSize() (int, int, bool) {
 	if d.cachedScreenW > 0 && d.cachedScreenH > 0 {
 		return d.cachedScreenW, d.cachedScreenH, true
 	}
@@ -458,14 +498,20 @@ func (d *Driver) physicalScreenSize() (int, int, bool) {
 	return w, h, true
 }
 
+// noteRotation records the display rotation setOrientation left, so sizes
+// and percentage points follow it (#256). An unknown rotation (-1) keeps the
+// sizes as they were.
+func (d *Driver) noteRotation(rotation int) {
+	if rotation >= 0 {
+		d.rotation, d.rotated = rotation, true
+	}
+}
+
 // tappableScreenSize returns the screen size used to validate element bounds: the
 // full physical display (same coordinate space as the accessibility hierarchy that
 // produced the bounds), falling back to the on-device-reported size when the
-// physical size is unavailable.
+// physical size is unavailable. It is screenSize, named for what it guards.
 func (d *Driver) tappableScreenSize() (int, int, error) {
-	if w, h, ok := d.physicalScreenSize(); ok {
-		return w, h, nil
-	}
 	return d.screenSize()
 }
 
@@ -473,35 +519,7 @@ func (d *Driver) tappableScreenSize() (int, int, error) {
 // "Override size" line (the effective display size when one is set) over the
 // "Physical size" line.
 func parseWmSize(out string) (int, int) {
-	var pw, ph, ow, oh int
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(line, "Physical size:"):
-			pw, ph = parseWxH(strings.TrimPrefix(line, "Physical size:"))
-		case strings.HasPrefix(line, "Override size:"):
-			ow, oh = parseWxH(strings.TrimPrefix(line, "Override size:"))
-		}
-	}
-	if ow > 0 && oh > 0 {
-		return ow, oh
-	}
-	return pw, ph
-}
-
-// parseWxH parses "1080x2340" (tolerating surrounding spaces) into width, height.
-func parseWxH(s string) (int, int) {
-	s = strings.TrimSpace(s)
-	i := strings.IndexByte(s, 'x')
-	if i <= 0 {
-		return 0, 0
-	}
-	w, err1 := strconv.Atoi(strings.TrimSpace(s[:i]))
-	h, err2 := strconv.Atoi(strings.TrimSpace(s[i+1:]))
-	if err1 != nil || err2 != nil {
-		return 0, 0
-	}
-	return w, h
+	return core.ParseWmSize(out)
 }
 
 // SetContext sets the parent context for element-finding operations.
@@ -553,6 +571,12 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	// element on both screens is a correct pass either way.
 	if d.lastStepWasTap && actsOnScreen(step) && !flow.RepeatTapAfterFirst(step) {
 		d.settle(settleAfterTapTimeoutMs, "tap")
+	} else if d.swipeUnsettled && actsOnScreen(step) {
+		// The same after a swipe, as Maestro settles after every swipe, and
+		// across the checks in between: a swipe, an assertVisible that passed
+		// on the page still sliding in, then a swipe on that page went to the
+		// outer pager still animating (pager-view nested_pagerView_example).
+		d.settle(settleAfterTapTimeoutMs, "swipe")
 	}
 
 	// A tap returns only once the screen has started to react, or after
@@ -702,6 +726,14 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	default:
 		d.lastStepWasInput = false
 	}
+	d.lastTapped, d.lastTappedSel = nil, nil
+	if tap, ok := step.(*flow.TapOnStep); ok && result.Success && result.Element != nil && result.Element.Bounds.Width > 0 {
+		tapped := *result.Element
+		d.lastTapped = &tapped
+		if sel := tap.Selector; !sel.IsEmpty() {
+			d.lastTappedSel = &sel
+		}
+	}
 	if watchTap && result.Success {
 		d.waitForTapChange(beforeTap)
 	}
@@ -715,12 +747,14 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	default:
 		d.lastStepWasTap = false
 	}
-	d.lastTapped = nil
-	if _, ok := step.(*flow.TapOnStep); ok && result.Success && result.Element != nil && result.Element.Bounds.Width > 0 {
-		tapped := *result.Element
-		d.lastTapped = &tapped
+	switch step.(type) {
+	case *flow.SwipeStep, *flow.ScrollStep:
+		d.swipeUnsettled = result.Success
+	default:
+		if actsOnScreen(step) {
+			d.swipeUnsettled = false
+		}
 	}
-
 	result.Duration = time.Since(start)
 	return result
 }
@@ -956,6 +990,29 @@ func (d *Driver) scanCDPSocket() *core.CDPInfo {
 	return nil
 }
 
+// browserDevToolsSocket returns the browser's DevTools socket on the device
+// (chrome_devtools_remote), whether or not the browser is in the foreground,
+// or "" when there is none. With several, it is the last one listed, the one
+// scanCDPSocket connects to, so the first look is taken on that socket.
+func (d *Driver) browserDevToolsSocket() string {
+	output, err := d.device.Shell("cat /proc/net/unix")
+	if err != nil {
+		return ""
+	}
+	var browserSocket string
+	for _, line := range strings.Split(output, "\n") {
+		atIdx := strings.Index(line, "@")
+		if atIdx < 0 {
+			continue
+		}
+		socket := strings.TrimSpace(line[atIdx+1:])
+		if strings.HasPrefix(socket, "chrome_devtools_remote") || strings.HasPrefix(socket, "chromium_devtools_remote") {
+			browserSocket = socket
+		}
+	}
+	return browserSocket
+}
+
 // knownBrowserPackages is the set of Android packages that are browsers.
 // Matches the on-device Java agent's browser detection logic.
 var knownBrowserPackages = map[string]bool{
@@ -1030,6 +1087,116 @@ func (d *Driver) findFocused() (core.Element, error) {
 // so native strategies are skipped even while Rod is still connecting.
 func (d *Driver) isBrowserMode() bool {
 	return d.knownCDPType == "browser"
+}
+
+// browserPageClass is the class a browser's page reports in the
+// accessibility tree. Chrome and the Chromium browsers put the page under one
+// node of this class; their own UI (address bar, tabs, menus, the new tab
+// page) sits outside it.
+const browserPageClass = "android.webkit.WebView"
+
+// findBrowserUIOnce reads the screen once and returns the first element
+// matching sel that is on screen and outside the browser's page: the
+// browser's own UI, which CDP does not see (Chrome's address bar,
+// com.android.chrome:id/url_bar). The page is left to CDP, so a text on the
+// page is not looked up twice. Text and id selectors only.
+func (d *Driver) findBrowserUIOnce(sel flow.Selector) (*core.ElementInfo, error) {
+	if !checksBySnapshot(sel) {
+		return nil, fmt.Errorf("element '%s' not found via CDP: %w", sel.Describe(), errNotInBrowserUI)
+	}
+	xml, err := d.screenXML()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the screen: %w", err)
+	}
+	elements, err := ParsePageSource(xml)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse the screen: %w", err)
+	}
+	for _, e := range FilterBySelector(elements, sel) {
+		if e.Bounds.Width <= 0 || e.Bounds.Height <= 0 || inBrowserPage(e) || holdsBrowserPage(e) {
+			continue
+		}
+		c := GetClickableElement(e)
+		if holdsBrowserPage(c) {
+			c = e
+		}
+		return &core.ElementInfo{
+			Text:    e.Text,
+			Bounds:  core.Bounds{X: c.Bounds.X, Y: c.Bounds.Y, Width: c.Bounds.Width, Height: c.Bounds.Height},
+			Enabled: e.Enabled,
+			Visible: true,
+		}, nil
+	}
+	return nil, fmt.Errorf("element '%s' not found via CDP or in the browser's own UI: %w", sel.Describe(), errNotInBrowserUI)
+}
+
+// errNotInBrowserUI is findBrowserUIOnce's "read the screen, no match",
+// apart from a screen it could not read.
+var errNotInBrowserUI = errors.New("not in the browser's UI")
+
+// inBrowserPage reports whether e is the browser's page node or inside it.
+func inBrowserPage(e *ParsedElement) bool {
+	for p := e; p != nil; p = p.Parent {
+		if p.ClassName == browserPageClass {
+			return true
+		}
+	}
+	return false
+}
+
+// holdsBrowserPage reports whether the page node is inside e: a container
+// such as the android:id/content frame around the page, which is not the
+// browser's own UI. Its centre lands on the page.
+func holdsBrowserPage(e *ParsedElement) bool {
+	for _, c := range e.Children {
+		if c.ClassName == browserPageClass || holdsBrowserPage(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// browserUIAfterMiss is how long the page must keep answering that it does
+// not hold a selector before the browser's own UI may answer for it. A page
+// that draws its content from script a moment after it loaded (most
+// single-page apps) says "not here" in that gap; until then a page "Home"
+// link or menu_button keeps first claim over Chrome's Home button or menu.
+const browserUIAfterMiss = time.Second
+
+// pageMissStreak is how long the page has said, without a break, that it
+// does not hold the selector one step is looking for.
+type pageMissStreak struct {
+	since time.Time
+}
+
+// held records one page answer (pageErr) and reports whether the page has now
+// said "not here" (errNotOnPage) for browserUIAfterMiss without a break. Any
+// other answer (a page that could not be asked) starts the streak over.
+func (s *pageMissStreak) held(pageErr error) bool {
+	if !errors.Is(pageErr, errNotOnPage) {
+		s.since = time.Time{}
+		return false
+	}
+	now := time.Now()
+	if s.since.IsZero() {
+		s.since = now
+	}
+	return now.Sub(s.since) >= browserUIAfterMiss
+}
+
+// browserUIOnPageMiss looks sel up in the browser's own UI only once the page
+// has answered for browserUIAfterMiss that it does not hold it (streak). A
+// page that could not be asked (still loading, a CDP error, no connection),
+// or one that said "not here" only just now, is waited on, not answered for
+// by a node on the screen.
+func (d *Driver) browserUIOnPageMiss(sel flow.Selector, pageErr error, streak *pageMissStreak) (*core.ElementInfo, error) {
+	if pageErr == nil {
+		pageErr = errors.New("no CDP connection")
+	}
+	if !streak.held(pageErr) {
+		return nil, fmt.Errorf("element '%s' not found via CDP: %w", sel.Describe(), pageErr)
+	}
+	return d.findBrowserUIOnce(sel)
 }
 
 // ============================================================================
@@ -1153,6 +1320,7 @@ func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Sele
 	// holding the text (#188).
 
 	var lastErr error
+	var streak pageMissStreak
 	for {
 		select {
 		case <-ctx.Done():
@@ -1165,6 +1333,7 @@ func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Sele
 			d.ensureWebViewConnection()
 
 			// Try Rod/CDP first (one shot) — if WebView is connected
+			var pageErr error
 			if d.webView != nil && d.webView.isConnected() {
 				cdpStart := time.Now()
 				webElem, err := d.webView.findWebOnce(sel)
@@ -1174,11 +1343,18 @@ func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Sele
 					return nil, webElem.Info(), nil
 				}
 				logger.Debug("[CDP] findWebOnce miss: %s (%v)", sel.Describe(), cdpDur)
+				pageErr = err
 			}
 
-			// Browser mode: skip native strategies — all content is web
+			// Browser mode: the page is CDP's; only the browser's own UI is
+			// looked up natively, once the page has kept saying it does not
+			// hold sel.
 			if d.isBrowserMode() {
-				lastErr = fmt.Errorf("element '%s' not found via CDP", sel.Describe())
+				info, err := d.browserUIOnPageMiss(sel, pageErr, &streak)
+				if err == nil {
+					return nil, info, nil
+				}
+				lastErr = err
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
@@ -1195,6 +1371,28 @@ func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Sele
 	}
 }
 
+// agentTextTiers is core.UiSelectorTextTiers with hints, plus errorMatches in
+// its last, ignore-case tier: the agent then also finds a field by its
+// validation error, as Maestro's text matching does (2.9+). Only the last tier
+// gets it, since that one matches whatever the case and each query is another
+// walk of the tree when nothing matches. errorMatches, like hintMatches, is a
+// DeviceLab-agent extension, in the agent this runner bundles (c9e34be on);
+// an older agent refuses that query.
+func agentTextTiers(text string) [][]string {
+	tiers := core.UiSelectorTextTiers(text, true)
+	if len(tiers) == 0 {
+		return tiers
+	}
+	last := len(tiers) - 1
+	for _, body := range tiers[last] {
+		if rest, ok := strings.CutPrefix(body, ".hintMatches("); ok {
+			tiers[last] = append(tiers[last], ".errorMatches("+rest)
+			break
+		}
+	}
+	return tiers
+}
+
 // buildClickableOnlyStrategies builds UiAutomator strategies that only match clickable elements.
 //
 // Every query matches the whole text, description or hint, as Maestro does
@@ -1207,7 +1405,7 @@ func (d *Driver) findElementDirectWithContext(ctx context.Context, sel flow.Sele
 func buildClickableOnlyStrategies(sel flow.Selector) ([]LocatorStrategy, error) {
 	var strategies []LocatorStrategy
 	filters := ".clickable(true)" + buildStateFilters(sel)
-	for _, tier := range core.UiSelectorTextTiers(sel.Text, true) {
+	for _, tier := range agentTextTiers(sel.Text) {
 		for _, body := range tier {
 			strategies = append(strategies, LocatorStrategy{
 				Strategy: uiautomator2.StrategyUIAutomator,
@@ -1271,6 +1469,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, 
 
 	// Single polling loop with context deadline
 	var lastErr error
+	var streak pageMissStreak
 	for {
 		select {
 		case <-ctx.Done():
@@ -1290,6 +1489,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, 
 			d.ensureWebViewConnection()
 
 			// Try Rod/CDP first (one shot, ~20ms) — if WebView is connected
+			var pageErr error
 			if d.webView != nil && d.webView.isConnected() {
 				cdpStart := time.Now()
 				webElem, err := d.webView.findWebOnce(sel)
@@ -1299,11 +1499,18 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, 
 					return nil, webElem.Info(), nil
 				}
 				logger.Debug("[CDP] findWebOnce miss: %s (%v)", sel.Describe(), cdpDur)
+				pageErr = err
 			}
 
-			// Browser mode: skip native strategies — all content is web
+			// Browser mode: the page is CDP's; only the browser's own UI is
+			// looked up natively, once the page has kept saying it does not
+			// hold sel.
 			if d.isBrowserMode() {
-				lastErr = fmt.Errorf("element '%s' not found via CDP", sel.Describe())
+				info, err := d.browserUIOnPageMiss(sel, pageErr, &streak)
+				if err == nil {
+					return nil, info, nil
+				}
+				lastErr = err
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
@@ -1358,7 +1565,9 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 		logger.Debug("[CDP] findWebOnce miss in findElementOnce: %s — %v", sel.Describe(), err)
 	}
 
-	// Browser mode: skip all native strategies — all content is web
+	// Browser mode: skip all native strategies. One look cannot tell a page
+	// that draws sel a moment later from one that never holds it, so the
+	// browser's own UI is left to the finds that wait (browserUIAfterMiss).
 	if d.isBrowserMode() {
 		return nil, nil, fmt.Errorf("element '%s' not found via CDP", sel.Describe())
 	}
@@ -1587,7 +1796,7 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 	}
 
 	var candidates []*ParsedElement
-	if baseSel.Text != "" || baseSel.ID != "" || baseSel.Width > 0 || baseSel.Height > 0 {
+	if baseSel.HasElementCriteria() {
 		candidates = FilterBySelector(allElements, baseSel)
 	} else {
 		candidates = allElements
@@ -1607,7 +1816,11 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 				}}
 			}
 		} else {
-			anchors = FilterBySelector(allElements, *anchorSelector)
+			picked, err := core.PickAnchor(anchorMatches(allElements, *anchorSelector), anchorSelector.Index, elementBounds)
+			if err != nil {
+				return nil, err
+			}
+			anchors = picked
 		}
 	}
 
@@ -1633,7 +1846,7 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 		return nil, fmt.Errorf("no elements match relative criteria")
 	}
 
-	candidates = SortClickableFirst(candidates)
+	candidates = SortCandidates(candidates, sel.Index)
 
 	if err := core.IndexError(len(candidates), sel.Index); err != nil {
 		return nil, err
@@ -1643,10 +1856,11 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 	clickableElem := GetClickableElement(selected)
 
 	return &core.ElementInfo{
-		Text:    selected.Text,
-		Bounds:  clickableElem.Bounds,
-		Enabled: selected.Enabled,
-		Visible: selected.Displayed,
+		Text:               selected.Text,
+		AccessibilityLabel: selected.ContentDesc,
+		Bounds:             clickableElem.Bounds,
+		Enabled:            selected.Enabled,
+		Visible:            selected.Displayed,
 	}, nil
 }
 
@@ -1667,7 +1881,7 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 	}
 
 	var candidates []*ParsedElement
-	if baseSel.Text != "" || baseSel.ID != "" || baseSel.Width > 0 || baseSel.Height > 0 {
+	if baseSel.HasElementCriteria() {
 		candidates = FilterBySelector(allElements, baseSel)
 	} else {
 		candidates = allElements
@@ -1687,7 +1901,11 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 				}}
 			}
 		} else {
-			anchors = FilterBySelector(allElements, *anchorSelector)
+			picked, err := core.PickAnchor(anchorMatches(allElements, *anchorSelector), anchorSelector.Index, elementBounds)
+			if err != nil {
+				return nil, nil, err
+			}
+			anchors = picked
 		}
 	}
 
@@ -1713,7 +1931,7 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 		return nil, nil, fmt.Errorf("no elements match relative criteria")
 	}
 
-	candidates = SortClickableFirst(candidates)
+	candidates = SortCandidates(candidates, sel.Index)
 
 	if err := core.IndexError(len(candidates), sel.Index); err != nil {
 		return nil, nil, err
@@ -1723,10 +1941,11 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 	clickableElem := GetClickableElement(selected)
 
 	info := &core.ElementInfo{
-		Text:    selected.Text,
-		Bounds:  clickableElem.Bounds,
-		Enabled: selected.Enabled,
-		Visible: selected.Displayed,
+		Text:               selected.Text,
+		AccessibilityLabel: selected.ContentDesc,
+		Bounds:             clickableElem.Bounds,
+		Enabled:            selected.Enabled,
+		Visible:            selected.Displayed,
 	}
 
 	return nil, info, nil
@@ -1749,7 +1968,7 @@ func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*uiautomator2.E
 	}
 
 	candidates := FilterBySelector(allElements, sel)
-	candidates = SortClickableFirst(candidates)
+	candidates = SortCandidates(candidates, sel.Index)
 
 	if len(candidates) == 0 {
 		return nil, nil, fmt.Errorf("no elements match selector")
@@ -1763,7 +1982,8 @@ func (d *Driver) findElementByPageSourceOnce(sel flow.Selector) (*uiautomator2.E
 	clickableElem := GetClickableElement(selected)
 
 	info := &core.ElementInfo{
-		Text: selected.Text,
+		Text:               selected.Text,
+		AccessibilityLabel: selected.ContentDesc,
 		Bounds: core.Bounds{
 			X:      clickableElem.Bounds.X,
 			Y:      clickableElem.Bounds.Y,
@@ -1810,7 +2030,7 @@ func (d *Driver) findElementByPageSourceOnceInternal(sel flow.Selector) (*core.E
 	}
 
 	candidates := FilterBySelector(allElements, sel)
-	candidates = SortClickableFirst(candidates)
+	candidates = SortCandidates(candidates, sel.Index)
 
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("no elements match selector")
@@ -1824,7 +2044,8 @@ func (d *Driver) findElementByPageSourceOnceInternal(sel flow.Selector) (*core.E
 	clickableElem := GetClickableElement(selected)
 
 	return &core.ElementInfo{
-		Text: selected.Text,
+		Text:               selected.Text,
+		AccessibilityLabel: selected.ContentDesc,
 		Bounds: core.Bounds{
 			X:      clickableElem.Bounds.X,
 			Y:      clickableElem.Bounds.Y,
@@ -1905,7 +2126,7 @@ func buildSelectorsWithOptions(sel flow.Selector, timeoutMs int, preferClickable
 	// (#188). hintMatches is a DeviceLab-agent extension: it matches the
 	// EditText android:hint placeholder, so "tapOn: 'Email'" finds an empty
 	// field by hint.
-	textTiers := core.UiSelectorTextTiers(sel.Text, true)
+	textTiers := agentTextTiers(sel.Text)
 
 	// A selector naming both must match one element carrying both. Emitting the
 	// id-only and text-only queries as separate candidates made them an OR: the
@@ -2054,10 +2275,13 @@ func errorResult(err error, msg string) *core.CommandResult {
 // Maestro. Without an explicit index, SelectByIndex would instead fall through
 // to DeepestMatchingElement and could return a far-away, deeply-nested node.
 //
-// This runs after SortClickableFirst, which is a stable partition: it moves the
-// clickable candidates ahead of the rest without disturbing distance order
-// inside either group. So the first candidate is the nearest clickable one, or
-// the nearest of any kind when none are clickable — which is what a tap wants.
+// This runs after SortCandidates. Without an index that is SortClickableFirst,
+// a stable partition: it moves the clickable candidates ahead of the rest
+// without disturbing distance order inside either group. So the first
+// candidate is the nearest clickable one, or the nearest of any kind when none
+// are clickable — which is what a tap wants. With an index, candidates are in
+// screen-position order instead and the index counts in that order, as in
+// Maestro (#254).
 //
 // Non-directional filters keep the old behaviour: containsChild and friends do
 // not order by distance, and depth is the useful tiebreak there.
@@ -2138,10 +2362,11 @@ func (d *Driver) findVisibleOnce(sel flow.Selector) (*core.ElementInfo, error) {
 		}
 		c := GetClickableElement(e)
 		return &core.ElementInfo{
-			Text:    e.Text,
-			Bounds:  core.Bounds{X: c.Bounds.X, Y: c.Bounds.Y, Width: c.Bounds.Width, Height: c.Bounds.Height},
-			Enabled: e.Enabled,
-			Visible: true,
+			Text:               e.Text,
+			AccessibilityLabel: e.ContentDesc,
+			Bounds:             core.Bounds{X: c.Bounds.X, Y: c.Bounds.Y, Width: c.Bounds.Width, Height: c.Bounds.Height},
+			Enabled:            e.Enabled,
+			Visible:            true,
 		}, nil
 	}
 	return nil, fmt.Errorf("element '%s' not found", sel.Describe())

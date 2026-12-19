@@ -17,18 +17,23 @@ type ParsedElement struct {
 	ResourceID  string
 	ContentDesc string
 	HintText    string // hint attribute for EditText fields
-	ClassName   string
-	Bounds      core.Bounds
-	Enabled     bool
-	Selected    bool
-	Checked     bool
-	Focused     bool
-	Displayed   bool
-	Clickable   bool
-	Scrollable  bool
-	Children    []*ParsedElement
-	Parent      *ParsedElement // parent element for clickable lookup
-	Depth       int            // depth in hierarchy (for deepestMatchingElement)
+	// ErrorText is the field's validation error (AccessibilityNodeInfo.getError),
+	// the `error` attribute the agent writes when one is set. A text selector
+	// matches it, as in Maestro since 2.9 and on the uiautomator2 driver.
+	ErrorText  string
+	ClassName  string
+	Bounds     core.Bounds
+	Enabled    bool
+	Selected   bool
+	Checked    bool
+	Focused    bool
+	Password   bool // the field masks what is typed into it
+	Displayed  bool
+	Clickable  bool
+	Scrollable bool
+	Children   []*ParsedElement
+	Parent     *ParsedElement // parent element for clickable lookup
+	Depth      int            // depth in hierarchy (for deepestMatchingElement)
 }
 
 // ParsePageSource parses Android UI hierarchy XML into elements.
@@ -80,6 +85,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 					// — the gap only shows once the field has been typed into.
 					case "hint", "hint-text":
 						elem.HintText = attr.Value
+					case "error":
+						elem.ErrorText = attr.Value
 					case "class":
 						elem.ClassName = attr.Value // Override if class attr exists
 					case "bounds":
@@ -92,6 +99,8 @@ func ParsePageSource(xmlData string) ([]*ParsedElement, error) {
 						elem.Checked = attr.Value == "true"
 					case "focused":
 						elem.Focused = attr.Value == "true"
+					case "password":
+						elem.Password = attr.Value == "true"
 					case "displayed":
 						elem.Displayed = attr.Value != "false"
 					case "clickable":
@@ -288,7 +297,7 @@ func matchesSelector(elem *ParsedElement, sel flow.Selector) bool {
 	// Text matching - supports regex patterns and literal contains
 	// Checks text, content-desc (accessibility text), and hint text
 	if sel.Text != "" {
-		if !matchesText(sel.Text, elem.Text, elem.ContentDesc, elem.HintText) {
+		if !matchesText(sel.Text, elem.Text, elem.ContentDesc, elem.HintText) && !matchesErrorText(sel.Text, elem.ErrorText) {
 			return false
 		}
 	}
@@ -396,7 +405,8 @@ func FilterAbove(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElem
 	return result
 }
 
-// FilterLeftOf returns elements left of the anchor element.
+// FilterLeftOf returns elements left of the anchor element, nearest to the
+// anchor's centre first (see sortByCenterDistance).
 func FilterLeftOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
 	anchorLeft := anchor.Bounds.X
 	var result []*ParsedElement
@@ -409,11 +419,12 @@ func FilterLeftOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEle
 		}
 	}
 
-	sortByDistanceXReverse(result, anchorLeft)
+	sortByCenterDistance(result, anchor)
 	return result
 }
 
-// FilterRightOf returns elements right of the anchor element.
+// FilterRightOf returns elements right of the anchor element, nearest to the
+// anchor's centre first (see sortByCenterDistance).
 func FilterRightOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedElement {
 	anchorRight := anchor.Bounds.X + anchor.Bounds.Width
 	var result []*ParsedElement
@@ -425,7 +436,7 @@ func FilterRightOf(elements []*ParsedElement, anchor *ParsedElement) []*ParsedEl
 		}
 	}
 
-	sortByDistanceX(result, anchorRight)
+	sortByCenterDistance(result, anchor)
 	return result
 }
 
@@ -526,24 +537,24 @@ func sortByDistanceYReverse(elements []*ParsedElement, refY int) {
 	}
 }
 
-func sortByDistanceX(elements []*ParsedElement, refX int) {
-	for i := 0; i < len(elements); i++ {
-		for j := i + 1; j < len(elements); j++ {
-			distI := elements[i].Bounds.X - refX
-			distJ := elements[j].Bounds.X - refX
-			if distJ < distI {
-				elements[i], elements[j] = elements[j], elements[i]
-			}
-		}
+// sortByCenterDistance orders elements by the distance from their centre to
+// the anchor's centre, nearest first, as Maestro orders relative matches and
+// as the iOS driver does (devicelab_ios distance). leftOf and rightOf use it:
+// ordered by the horizontal gap alone, a control in another row that starts
+// further left wins over the one beside the anchor, so {rightOf: "Sound"}
+// in a dialog picked the navigation bar's Home button over the switch in
+// the label's own row.
+func sortByCenterDistance(elements []*ParsedElement, anchor *ParsedElement) {
+	ax := anchor.Bounds.X + anchor.Bounds.Width/2
+	ay := anchor.Bounds.Y + anchor.Bounds.Height/2
+	dist := func(e *ParsedElement) int {
+		dx := e.Bounds.X + e.Bounds.Width/2 - ax
+		dy := e.Bounds.Y + e.Bounds.Height/2 - ay
+		return dx*dx + dy*dy
 	}
-}
-
-func sortByDistanceXReverse(elements []*ParsedElement, refX int) {
 	for i := 0; i < len(elements); i++ {
 		for j := i + 1; j < len(elements); j++ {
-			distI := refX - (elements[i].Bounds.X + elements[i].Bounds.Width)
-			distJ := refX - (elements[j].Bounds.X + elements[j].Bounds.Width)
-			if distJ < distI {
+			if dist(elements[j]) < dist(elements[i]) {
 				elements[i], elements[j] = elements[j], elements[i]
 			}
 		}
@@ -619,6 +630,36 @@ func SelectByIndex(candidates []*ParsedElement, index string) *ParsedElement {
 		return candidates[0]
 	}
 	return selected
+}
+
+// SortCandidates orders matches before one is picked. Without an index,
+// clickable ones come first; with one, Maestro skips that, drops a match
+// that contains another match, and counts the rest by position on screen
+// (top to bottom, then left to right), so this does too.
+func SortCandidates(candidates []*ParsedElement, index string) []*ParsedElement {
+	if index == "" {
+		return SortClickableFirst(candidates)
+	}
+	return core.SortByPosition(core.DeepestMatches(candidates, elementParent), elementBounds)
+}
+
+// elementParent is an element's parent, for core.DeepestMatches.
+func elementParent(e *ParsedElement) *ParsedElement { return e.Parent }
+
+// elementBounds is an element's place on screen, for core.PickAnchor.
+func elementBounds(e *ParsedElement) core.Bounds { return e.Bounds }
+
+// anchorMatches is the elements a relative selector's anchor matches, its own
+// containsDescendants included, for core.PickAnchor to count the anchor's index
+// over. As in Maestro's buildFilter, the anchor's filters apply before its
+// index; the index used to count every anchor, whatever its
+// containsDescendants said (#280).
+func anchorMatches(allElements []*ParsedElement, anchor flow.Selector) []*ParsedElement {
+	matches := FilterBySelector(allElements, anchor)
+	if len(anchor.ContainsDescendants) > 0 {
+		matches = FilterContainsDescendants(matches, allElements, anchor.ContainsDescendants)
+	}
+	return matches
 }
 
 // SortClickableFirst reorders elements to prioritize clickable ones.
@@ -728,6 +769,16 @@ func anyMatches(re *regexp.Regexp, texts []string) bool {
 		}
 	}
 	return false
+}
+
+// matchesErrorText matches a text selector against a field's validation
+// error. Usually there is none, and an empty string must never satisfy a
+// selector — `.*` would.
+func matchesErrorText(pattern, errorText string) bool {
+	if errorText == "" {
+		return false
+	}
+	return matchesText(pattern, errorText, "", "")
 }
 
 // regexTextsOf lists the attributes a text selector is matched against.
