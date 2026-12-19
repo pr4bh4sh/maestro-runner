@@ -65,7 +65,7 @@ func decodeXctestrun(t *testing.T, raw []byte) map[string]interface{} {
 }
 
 func TestRenderDeviceXctestrunInjectsPort(t *testing.T) {
-	out, err := renderDeviceXctestrun([]byte(sampleXctestrun), 22517, agentBundleIDs(""))
+	out, err := renderXctestrun([]byte(sampleXctestrun), 22517, agentBundleIDs(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestRenderDeviceXctestrunInjectsPort(t *testing.T) {
 }
 
 func TestRenderDeviceXctestrunCustomBundleID(t *testing.T) {
-	out, err := renderDeviceXctestrun([]byte(sampleXctestrun), 22100, agentBundleIDs("com.jane.agent"))
+	out, err := renderXctestrun([]byte(sampleXctestrun), 22100, agentBundleIDs("com.jane.agent"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,11 +109,11 @@ func TestRenderDeviceXctestrunCustomBundleID(t *testing.T) {
 }
 
 func TestRenderDeviceXctestrunRejectsBadInput(t *testing.T) {
-	if _, err := renderDeviceXctestrun([]byte("junk"), 1, agentBundleIDs("")); err == nil {
+	if _, err := renderXctestrun([]byte("junk"), 1, agentBundleIDs("")); err == nil {
 		t.Error("garbage should not render")
 	}
 	empty := `<plist version="1.0"><dict><key>__xctestrun_metadata__</key><dict/></dict></plist>`
-	if _, err := renderDeviceXctestrun([]byte(empty), 1, agentBundleIDs("")); err == nil {
+	if _, err := renderXctestrun([]byte(empty), 1, agentBundleIDs("")); err == nil {
 		t.Error("an xctestrun without a test target should be rejected")
 	}
 }
@@ -146,7 +146,7 @@ func TestBundledDeviceXctestrunRenders(t *testing.T) {
 	if err != nil {
 		t.Skip("no bundled device agent in this checkout")
 	}
-	out, err := renderDeviceXctestrun(raw, 22444, agentBundleIDs(""))
+	out, err := renderXctestrun(raw, 22444, agentBundleIDs(""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,5 +317,48 @@ func TestDeviceUnavailableSteps(t *testing.T) {
 	}
 	if err := d.StartScreenRecording(); err == nil || !strings.Contains(err.Error(), "real iPhone") {
 		t.Fatalf("recording: %v", err)
+	}
+}
+
+// stopApp: false leaves a running app running: XCTest's launch would restart
+// it, so the agent brings it to the front instead.
+func TestDeviceLaunchAppStopAppFalseActivatesRunningApp(t *testing.T) {
+	for _, tc := range []struct {
+		state, want string
+	}{
+		{"foreground", "activate"},
+		{"background", "activate"},
+		{"notRunning", "launch"},
+	} {
+		d, fa, _, _ := newDeviceDriver(t, "", func(cmd string, a Args) (*Response, error) {
+			if cmd == "app" && a.Action == "state" {
+				return ok(&Payload{AppState: tc.state}), nil
+			}
+			return ok(&Payload{}), nil
+		})
+		res := d.Execute(&flow.LaunchAppStep{AppID: "com.example", StopApp: boolp(false)})
+		if !res.Success {
+			t.Fatal(res.Message)
+		}
+		var actions []string
+		for _, a := range fa.sent("app") {
+			actions = append(actions, a.Action)
+		}
+		if got := strings.Join(actions, ","); got != "state,"+tc.want {
+			t.Fatalf("%s: app actions = %s, want state,%s", tc.state, got, tc.want)
+		}
+	}
+}
+
+func TestRenderDeviceXctestrunStopsScreenRecording(t *testing.T) {
+	out, err := renderXctestrun([]byte(sampleXctestrun), 22517, agentBundleIDs(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := decodeXctestrun(t, out)
+	for key, want := range agentCaptureSettings {
+		if got := target[key]; got != want {
+			t.Errorf("%s = %v, want %s", key, got, want)
+		}
 	}
 }

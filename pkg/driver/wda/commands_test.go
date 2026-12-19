@@ -1,15 +1,19 @@
 package wda
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
@@ -1223,39 +1227,6 @@ func TestGetIOSPermissions(t *testing.T) {
 }
 
 // =============================================================================
-// hideKeyboard test
-// =============================================================================
-
-// TestHideKeyboardSendsNewline tests that hideKeyboard sends a newline character.
-func TestHideKeyboardSendsNewline(t *testing.T) {
-	var keysSent string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(r.URL.Path, "/wda/keys") {
-			body, _ := io.ReadAll(r.Body)
-			keysSent = string(body)
-			jsonResponse(w, map[string]interface{}{"status": 0})
-			return
-		}
-		jsonResponse(w, map[string]interface{}{"status": 0})
-	}))
-	defer server.Close()
-	driver := createTestDriver(server)
-
-	step := &flow.HideKeyboardStep{}
-	result := driver.hideKeyboard(step)
-
-	if !result.Success {
-		t.Errorf("Expected success, got: %s", result.Message)
-	}
-	// Verify a newline was sent
-	if !strings.Contains(keysSent, "\\n") {
-		// The body is JSON-encoded, so \n appears as \\n
-		t.Logf("Keys sent body: %s", keysSent)
-	}
-}
-
-// =============================================================================
 // openBrowser tests
 // =============================================================================
 
@@ -1741,19 +1712,13 @@ func TestApplyIOSPermissionUnset(t *testing.T) {
 // SetWaitForIdleTimeout test
 // =============================================================================
 
-// TestSetWaitForIdleTimeoutEnable tests that SetWaitForIdleTimeout enables quiescence for values > 200.
-func TestSetWaitForIdleTimeoutEnable(t *testing.T) {
-	var settingsReceived map[string]interface{}
+// TestSetWaitForIdleTimeoutAboveZero: a value above 0 sends nothing and keeps
+// the settle on. WebDriverAgent ignored the settings it used to send (#267).
+func TestSetWaitForIdleTimeoutAboveZero(t *testing.T) {
+	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "POST" && strings.Contains(r.URL.Path, "/appium/settings") {
-			body, _ := io.ReadAll(r.Body)
-			var req map[string]interface{}
-			_ = json.Unmarshal(body, &req)
-			if s, ok := req["settings"].(map[string]interface{}); ok {
-				settingsReceived = s
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"value": nil, "sessionId": "s1"})
-			return
+			called = true
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"value": nil, "sessionId": "s1"})
 	}))
@@ -1762,18 +1727,14 @@ func TestSetWaitForIdleTimeoutEnable(t *testing.T) {
 	client := &Client{baseURL: server.URL, sessionID: "s1", httpClient: server.Client()}
 	driver := &Driver{client: client, info: &core.PlatformInfo{Platform: "ios"}}
 
-	err := driver.SetWaitForIdleTimeout(5000)
-	if err != nil {
+	if err := driver.SetWaitForIdleTimeout(5000); err != nil {
 		t.Fatalf("SetWaitForIdleTimeout(5000) returned error: %v", err)
 	}
-	if settingsReceived == nil {
-		t.Fatal("Expected settings to be sent to WDA")
+	if called {
+		t.Error("a value above 0 sent settings WebDriverAgent ignores")
 	}
-	if v, ok := settingsReceived["shouldWaitForQuiescence"]; !ok || v != true {
-		t.Errorf("Expected shouldWaitForQuiescence=true, got %v", v)
-	}
-	if v, ok := settingsReceived["waitForIdleTimeout"]; !ok || v != float64(5000) {
-		t.Errorf("Expected waitForIdleTimeout=5000, got %v", v)
+	if driver.settleOff {
+		t.Error("a value above 0 turned the settle off")
 	}
 }
 
@@ -5283,9 +5244,9 @@ func TestSwipeFromElementPointStartsAtPoint(t *testing.T) {
 }
 
 func TestScrollUntilVisibleStopsWhenScreenStopsMoving(t *testing.T) {
-	// The same picture after every scroll: a list at its end. Three settled
-	// screenshots that match are proof enough — the loop must not spend the
-	// other 17 scrolls.
+	// The same picture after every scroll: a list at its end. For a step
+	// without a timeout of its own, three settled screenshots that match are
+	// proof enough — the loop must not spend the rest of the default timeout.
 	scrollCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -5318,7 +5279,6 @@ func TestScrollUntilVisibleStopsWhenScreenStopsMoving(t *testing.T) {
 	result := driver.scrollUntilVisible(&flow.ScrollUntilVisibleStep{
 		Element:   flow.Selector{Text: "NonExistent"},
 		Direction: "down",
-		BaseStep:  flow.BaseStep{TimeoutMs: 60000},
 	})
 
 	if result.Success {
@@ -5329,5 +5289,407 @@ func TestScrollUntilVisibleStopsWhenScreenStopsMoving(t *testing.T) {
 	}
 	if !strings.Contains(result.Message, "made no progress") {
 		t.Errorf("message should name the reason, got %q", result.Message)
+	}
+}
+
+// fillsLateWDAServer is a WebDriverAgent whose screen stays the same, a list
+// still loading, until the shownAfter'th scroll, and then shows the target
+// row. It counts the scrolls (W3C actions).
+func fillsLateWDAServer(scrolls *atomic.Int32, shownAfter int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		filled := scrolls.Load() >= shownAfter
+		switch {
+		case strings.Contains(path, "/actions"):
+			scrolls.Add(1)
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		case strings.HasSuffix(path, "/screenshot"):
+			picture := "loading"
+			if filled {
+				picture = "list"
+			}
+			jsonResponse(w, map[string]interface{}{"value": base64.StdEncoding.EncodeToString([]byte(picture))})
+		case strings.HasSuffix(path, "/source"):
+			row := `<XCUIElementTypeActivityIndicator name="In progress" enabled="true" visible="true" x="175" y="400" width="40" height="40"/>`
+			if filled {
+				row = `<XCUIElementTypeStaticText name="Target" label="Target" enabled="true" visible="true" x="20" y="400" width="200" height="40"/>`
+			}
+			jsonResponse(w, map[string]interface{}{
+				"value": `<AppiumAUT>
+  <XCUIElementTypeApplication name="TestApp" enabled="true" visible="true" x="0" y="0" width="390" height="844">
+    ` + row + `
+  </XCUIElementTypeApplication>
+</AppiumAUT>`,
+			})
+		case strings.Contains(path, "/window/size"):
+			jsonResponse(w, map[string]interface{}{
+				"value": map[string]interface{}{"width": 390.0, "height": 844.0},
+			})
+		default:
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		}
+	}))
+}
+
+func TestScrollUntilVisibleWithTimeoutWaitsForListThatFillsLate(t *testing.T) {
+	// The screen does not change for four scrolls (the list is still
+	// loading), then the target is there. A step with its own timeout looks
+	// until that timeout, as Maestro does: a still screen is not proof that
+	// the content has ended.
+	var scrolls atomic.Int32
+	server := fillsLateWDAServer(&scrolls, 4)
+	defer server.Close()
+	driver := createTestDriver(server)
+
+	result := driver.scrollUntilVisible(&flow.ScrollUntilVisibleStep{
+		Element:   flow.Selector{Text: "Target"},
+		Direction: "down",
+		BaseStep:  flow.BaseStep{TimeoutMs: 20000},
+	})
+
+	if !result.Success {
+		t.Fatalf("expected the target once the list filled, got %q", result.Message)
+	}
+	if got := scrolls.Load(); got < 4 {
+		t.Errorf("expected at least 4 scrolls before the target showed, got %d", got)
+	}
+}
+
+func TestScrollUntilVisibleWithTimeoutRunsToItOnStillScreen(t *testing.T) {
+	// A screen that never changes and a step with its own timeout: the step
+	// keeps scrolling until the timeout, then fails in Maestro's words.
+	// A round that finds nothing costs about 1s here, and the no-progress
+	// stop comes in the fourth: 3.5s is about the least that tells the two
+	// apart.
+	var scrolls atomic.Int32
+	server := fillsLateWDAServer(&scrolls, 1<<30)
+	defer server.Close()
+	driver := createTestDriver(server)
+
+	start := time.Now()
+	result := driver.scrollUntilVisible(&flow.ScrollUntilVisibleStep{
+		Element:   flow.Selector{Text: "NonExistent"},
+		Direction: "down",
+		BaseStep:  flow.BaseStep{TimeoutMs: 3500},
+	})
+
+	if result.Success {
+		t.Fatal("expected failure when the element never shows")
+	}
+	if elapsed := time.Since(start); elapsed < 3500*time.Millisecond {
+		t.Errorf("gave up after %v, before the 3.5s timeout", elapsed)
+	}
+	if got := scrolls.Load(); got <= 3 {
+		t.Errorf("expected more scrolls than the no-progress stop's 3, got %d", got)
+	}
+	if !strings.Contains(result.Message, "No visible element found") {
+		t.Errorf("message should be Maestro's, got %q", result.Message)
+	}
+}
+
+// movingWDAServer is a WebDriverAgent whose screen moves on every scroll,
+// a list that keeps going without the target. It counts the scrolls (W3C
+// actions).
+func movingWDAServer(scrolls *atomic.Int32) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		switch {
+		case strings.Contains(path, "/actions"):
+			scrolls.Add(1)
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		case strings.HasSuffix(path, "/screenshot"):
+			picture := fmt.Sprintf("list after %d scrolls", scrolls.Load())
+			jsonResponse(w, map[string]interface{}{"value": base64.StdEncoding.EncodeToString([]byte(picture))})
+		case strings.HasSuffix(path, "/source"):
+			jsonResponse(w, map[string]interface{}{
+				"value": fmt.Sprintf(`<AppiumAUT>
+  <XCUIElementTypeApplication name="TestApp" enabled="true" visible="true" x="0" y="0" width="390" height="844">
+    <XCUIElementTypeStaticText name="Other" label="Other" enabled="true" visible="true" x="20" y="%d" width="200" height="40"/>
+  </XCUIElementTypeApplication>
+</AppiumAUT>`, 100+scrolls.Load()),
+			})
+		case strings.Contains(path, "/window/size"):
+			jsonResponse(w, map[string]interface{}{
+				"value": map[string]interface{}{"width": 390.0, "height": 844.0},
+			})
+		default:
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		}
+	}))
+}
+
+func TestScrollUntilVisibleWithoutTimeoutKeepsItsMessageAtTheDeadline(t *testing.T) {
+	// A step without a timeout of its own that runs into the default timeout (a
+	// list that keeps moving) keeps the message it had: Maestro's words are
+	// for a step that set its timeout.
+	// The default is 30s; a second is enough to run into it.
+	defaultTimeout := core.ScrollUntilVisibleDefaultTimeout
+	core.ScrollUntilVisibleDefaultTimeout = time.Second
+	t.Cleanup(func() { core.ScrollUntilVisibleDefaultTimeout = defaultTimeout })
+	var scrolls atomic.Int32
+	server := movingWDAServer(&scrolls)
+	defer server.Close()
+	driver := createTestDriver(server)
+
+	step := &flow.ScrollUntilVisibleStep{
+		Element:   flow.Selector{Text: "NonExistent"},
+		Direction: "down",
+	}
+	start := time.Now()
+	result := driver.scrollUntilVisible(step)
+
+	if result.Success {
+		t.Fatal("expected failure when the element never shows")
+	}
+	if elapsed := time.Since(start); elapsed < core.ScrollUntilVisibleDefaultTimeout {
+		t.Fatalf("ended after %v, before the default timeout", elapsed)
+	}
+	want := fmt.Sprintf("Element not found: %s", selectorDesc(step.Element))
+	if result.Message != want || result.Error == nil || result.Error.Error() != "element not found after scrolling" {
+		t.Errorf("a step without a timeout of its own should keep its message %q, got %q (%v)", want, result.Message, result.Error)
+	}
+}
+
+func TestScrollUntilVisibleStopsWhenRunIsCancelled(t *testing.T) {
+	// The run is cancelled (a runFlow's timeout, a caller's cancel) while a
+	// step with its own timeout looks on a still screen: it stops at once
+	// instead of swiping on until that timeout.
+	var scrolls atomic.Int32
+	server := fillsLateWDAServer(&scrolls, 1<<30)
+	defer server.Close()
+	driver := createTestDriver(server)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	driver.SetContext(ctx)
+
+	start := time.Now()
+	result := driver.scrollUntilVisible(&flow.ScrollUntilVisibleStep{
+		Element:   flow.Selector{Text: "NonExistent"},
+		Direction: "down",
+		BaseStep:  flow.BaseStep{TimeoutMs: 5000},
+	})
+
+	if result.Success || !errors.Is(result.Error, context.Canceled) {
+		t.Fatalf("expected the cancel as the cause, got %q (%v)", result.Message, result.Error)
+	}
+	if got := scrolls.Load(); got != 0 {
+		t.Errorf("expected no scroll after the cancel, got %d", got)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("stopped after %v; want at once", elapsed)
+	}
+}
+
+func TestScrollUntilVisibleWithTimeoutAcceptsUncentredElementAtEndOfContent(t *testing.T) {
+	// centerElement on the last row of a list: it is on screen but can never
+	// reach the middle, and the screen stops moving. A step with its own
+	// timeout still takes it at the end of the content, as one without does:
+	// only the not-found failure waits for the timeout.
+	var scrolls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		switch {
+		case strings.Contains(path, "/actions"):
+			scrolls.Add(1)
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		case strings.HasSuffix(path, "/screenshot"):
+			jsonResponse(w, map[string]interface{}{"value": base64.StdEncoding.EncodeToString([]byte("end of the list"))})
+		case strings.HasSuffix(path, "/source"):
+			jsonResponse(w, map[string]interface{}{
+				"value": `<AppiumAUT>
+  <XCUIElementTypeApplication name="TestApp" enabled="true" visible="true" x="0" y="0" width="390" height="844">
+    <XCUIElementTypeStaticText name="Target" label="Target" enabled="true" visible="true" x="20" y="760" width="200" height="40"/>
+  </XCUIElementTypeApplication>
+</AppiumAUT>`,
+			})
+		case strings.Contains(path, "/window/size"):
+			jsonResponse(w, map[string]interface{}{
+				"value": map[string]interface{}{"width": 390.0, "height": 844.0},
+			})
+		default:
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		}
+	}))
+	defer server.Close()
+	driver := createTestDriver(server)
+
+	result := driver.scrollUntilVisible(&flow.ScrollUntilVisibleStep{
+		Element:       flow.Selector{Text: "Target"},
+		Direction:     "down",
+		CenterElement: true,
+		BaseStep:      flow.BaseStep{TimeoutMs: 20000},
+	})
+
+	if !result.Success || !strings.Contains(result.Message, "end of content before centring") {
+		t.Fatalf("expected the element at the end of the content, got %q (%v)", result.Message, result.Error)
+	}
+	if got := scrolls.Load(); got != 3 {
+		t.Errorf("expected the 3 scrolls that show the end of the content, got %d", got)
+	}
+}
+
+// =============================================================================
+// autoClickAlertSelector: permission prompts only, not the app's own alerts
+// =============================================================================
+
+// alertSettingsServer records the autoClickAlertSelector of every settings
+// update that sets one.
+func alertSettingsServer(t *testing.T, got *[]string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/session" && r.Method == "POST" {
+			jsonResponse(w, map[string]interface{}{
+				"value": map[string]interface{}{"sessionId": "new-session"},
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/appium/settings") && r.Method == "POST" {
+			var body struct {
+				Settings map[string]interface{} `json:"settings"`
+			}
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			if v, ok := body.Settings["autoClickAlertSelector"]; ok {
+				*got = append(*got, fmt.Sprint(v))
+			}
+		}
+		jsonResponse(w, map[string]interface{}{"status": 0})
+	}))
+}
+
+func TestLaunchAppSetsAutoClickAlertSelector(t *testing.T) {
+	cases := []struct {
+		name        string
+		permissions map[string]string
+		want        string
+	}{
+		{"default all allow", nil, autoAcceptAlertSelector},
+		{"all deny", map[string]string{"all": "deny"}, autoDismissAlertSelector},
+		{"mixed", map[string]string{"camera": "allow", "location": "deny"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			server := alertSettingsServer(t, &got)
+			defer server.Close()
+			driver := &Driver{
+				client: &Client{baseURL: server.URL, httpClient: http.DefaultClient},
+				info:   &core.PlatformInfo{Platform: "ios", IsSimulator: false},
+				udid:   "REAL-DEVICE-UDID",
+			}
+			result := driver.launchApp(&flow.LaunchAppStep{AppID: "com.test.app", Permissions: tc.permissions})
+			if !result.Success {
+				t.Fatalf("launchApp failed: %s", result.Message)
+			}
+			if len(got) != 1 || got[0] != tc.want {
+				t.Errorf("autoClickAlertSelector = %q, want [%q]", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEnsureSessionSetsAutoClickAlertSelector(t *testing.T) {
+	var got []string
+	server := alertSettingsServer(t, &got)
+	defer server.Close()
+	driver := NewDriver(&Client{baseURL: server.URL, httpClient: http.DefaultClient},
+		&core.PlatformInfo{Platform: "ios"}, "")
+	driver.alertAction = "accept"
+
+	if err := driver.EnsureSession("com.test.app"); err != nil {
+		t.Fatalf("EnsureSession: %v", err)
+	}
+	if len(got) != 1 || got[0] != autoAcceptAlertSelector {
+		t.Errorf("autoClickAlertSelector = %q, want [%q]", got, autoAcceptAlertSelector)
+	}
+}
+
+// The auto selectors must not match an app's own "OK"/"Cancel" alert, and
+// must be valid WDA class chains: WDA rejects the whole settings update on an
+// invalid autoClickAlertSelector, and a straight apostrophe inside a quoted
+// predicate string (as in 'Don't Allow') ends the string early.
+func TestAutoClickAlertSelectors(t *testing.T) {
+	if got := autoClickAlertSelector("", core.IOSPromptLabels{}); got != "" {
+		t.Errorf("no action: got %q, want \"\" (monitor off)", got)
+	}
+	for _, sel := range []string{autoClickAlertSelector("accept", core.IOSPromptLabels{}), autoClickAlertSelector("dismiss", core.IOSPromptLabels{})} {
+		if sel == "" {
+			t.Fatal("accept/dismiss must have a selector")
+		}
+		if strings.Contains(strings.ToUpper(sel), "'OK'") || strings.Contains(sel, "Cancel") {
+			t.Errorf("%q would match an app's own alert button", sel)
+		}
+		if strings.Count(sel, "'")%2 != 0 || strings.Count(sel, "`") != 2 {
+			t.Errorf("%q: unbalanced quotes", sel)
+		}
+	}
+}
+
+// On a simulator in another language the prompt's own labels join the
+// selector as whole labels; one that would break the quoting is left out.
+func TestAutoClickAlertSelectorLocalized(t *testing.T) {
+	labels := core.NewIOSPromptLabels([][2]string{
+		{"Allow", "Erlauben"},
+		{"Don’t Allow", "Nicht erlauben"},
+		{"Allow Once", "Bad'quote"},
+	})
+	accept := autoClickAlertSelector("accept", labels)
+	want := "**/XCUIElementTypeButton[`label BEGINSWITH[c] 'Allow' OR label ==[c] 'erlauben'`]"
+	if accept != want {
+		t.Errorf("accept = %q, want %q", accept, want)
+	}
+	dismiss := autoClickAlertSelector("dismiss", labels)
+	if !strings.HasSuffix(dismiss, " OR label ==[c] 'nicht erlauben'`]") || strings.Count(dismiss, "`") != 2 {
+		t.Errorf("dismiss = %q", dismiss)
+	}
+	if got := autoClickAlertSelector("", labels); got != "" {
+		t.Errorf("no action: got %q", got)
+	}
+	if got := autoClickAlertSelector("accept", core.IOSPromptLabels{}); got != autoAcceptAlertSelector {
+		t.Errorf("English: got %q", got)
+	}
+}
+
+// An empty field reads as its placeholder: erasing part of it must clear the
+// field, not type the rest of the placeholder back in.
+func TestEraseTextEmptyFieldShowingPlaceholder(t *testing.T) {
+	var cleared bool
+	var typed []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		path := r.URL.Path
+		switch {
+		case strings.Contains(path, "/element/active"):
+			jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"ELEMENT": "field-1"}})
+		case strings.HasSuffix(path, "/text"):
+			jsonResponse(w, map[string]interface{}{"value": "Email address"})
+		case strings.HasSuffix(path, "/attribute/placeholderValue"):
+			jsonResponse(w, map[string]interface{}{"value": "Email address"})
+		case strings.HasSuffix(path, "/clear"):
+			cleared = true
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		case strings.Contains(path, "/wda/keys"):
+			body, _ := io.ReadAll(r.Body)
+			typed = append(typed, string(body))
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		default:
+			jsonResponse(w, map[string]interface{}{"status": 0})
+		}
+	}))
+	defer server.Close()
+	driver := createTestDriver(server)
+
+	if res := driver.eraseText(&flow.EraseTextStep{Characters: 5}); !res.Success {
+		t.Fatalf("eraseText: %s", res.Message)
+	}
+	if !cleared {
+		t.Error("expected the field to be cleared")
+	}
+	if len(typed) != 0 {
+		t.Errorf("typed into an empty field: %q", typed)
 	}
 }

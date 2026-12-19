@@ -217,10 +217,8 @@ func TestStartAgentReattaches(t *testing.T) {
 	t.Setenv("MAESTRO_RUNNER_HOME", t.TempDir())
 	dir := t.TempDir()
 	writeManifest(t, dir, "1.0")
-	_, port := agentServer(t, func(cmd string, _ Args) Response {
-		return Response{OK: true, Data: &Payload{Message: "ready"}}
-	})
-	saveState("SIM-R", agentState{Port: port, Version: "abc123"})
+	port := tokenAgent(t, "tok")
+	saveState("SIM-R", agentState{Port: port, Version: "abc123", Token: "tok"})
 	a, c, err := StartAgent(context.Background(), AgentOptions{UDID: "SIM-R", Dir: dir})
 	if err != nil || a.Mode() != "reattached" || a.Port() != port || c == nil {
 		t.Fatalf("a=%+v err=%v", a, err)
@@ -245,9 +243,6 @@ func TestStartAgentBadDir(t *testing.T) {
 }
 
 func TestXctestrunForSetsPort(t *testing.T) {
-	if _, err := os.Stat("/usr/bin/plutil"); err != nil {
-		t.Skip("plutil not available")
-	}
 	dir := t.TempDir()
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -268,8 +263,20 @@ func TestXctestrunForSetsPort(t *testing.T) {
 	if strings.Count(string(raw), "22345") != 2 || filepath.Base(path) != "agent-22345.xctestrun" {
 		t.Fatalf("xctestrun = %s", raw)
 	}
+	target := decodeXctestrun(t, raw)
+	for key, want := range agentCaptureSettings {
+		if got := target[key]; got != want {
+			t.Errorf("%s = %v, want %s", key, got, want)
+		}
+	}
 	if _, err := (&Agent{opts: AgentOptions{Dir: t.TempDir()}}).xctestrunFor(1); err == nil {
 		t.Fatal("missing xctestrun should fail")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "agent.xctestrun"), []byte("not a plist"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.xctestrunFor(22345); err == nil {
+		t.Fatal("an xctestrun that cannot be read as a plist should fail")
 	}
 }
 
