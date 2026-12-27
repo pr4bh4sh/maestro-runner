@@ -1101,6 +1101,59 @@ func TestHideKeyboard_BackOnlyWhileKeyboardIsUp(t *testing.T) {
 	}
 }
 
+// An explicit strategy sends only that one key, and fails when the keyboard
+// stays open.
+func TestHideKeyboard_Strategy(t *testing.T) {
+	back := []int{uiautomator2.KeyCodeBack}
+	for name, tc := range map[string]struct {
+		strategy    string
+		hidden      bool
+		closesOnEsc bool
+		closesOnKey int
+		focusPkg    string
+		wantOK      bool
+		wantEsc     int
+		wantKeys    []int
+		wantMsg     string
+	}{
+		"back":                      {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		"back, keyboard stays":      {strategy: "back", closesOnEsc: true, wantKeys: back, wantMsg: "BACK key failed"},
+		"back, focus not confirmed": {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focusPkg: "com.other", wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		"escape":                    {strategy: "escape", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"escape, keyboard stays":    {strategy: "escape", closesOnKey: uiautomator2.KeyCodeBack, wantEsc: 1, wantMsg: "KEYCODE_ESCAPE failed"},
+		"esc, any case":             {strategy: " ESC ", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"appium":                    {strategy: "appium", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"unknown":                   {strategy: "swipe", closesOnEsc: true, wantMsg: `Unknown hideKeyboard strategy: "swipe"`},
+		"back, no keyboard":         {strategy: "back", hidden: true, wantOK: true, wantMsg: "Keyboard not visible"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shell := &keyboardShell{closed: tc.hidden, focusPkg: tc.focusPkg}
+			client := &escKeyboardClient{trackingClient: newTrackingClient(), shell: shell, closesOnEsc: tc.closesOnEsc, closesOnKey: tc.closesOnKey}
+			res := New(client, &core.PlatformInfo{}, shell).Execute(&flow.HideKeyboardStep{Strategy: tc.strategy})
+
+			if res.Success != tc.wantOK || !strings.Contains(res.Message, tc.wantMsg) {
+				t.Errorf("success=%v message %q, want %v and %q", res.Success, res.Message, tc.wantOK, tc.wantMsg)
+			}
+			if !res.Success && res.Error == nil {
+				t.Error("a failure without an error reaches the report with no reason")
+			}
+			if client.escCount != tc.wantEsc || fmt.Sprint(client.pressKeyCodes) != fmt.Sprint(tc.wantKeys) {
+				t.Errorf("ESC %d times, keys %v; want %d, %v", client.escCount, client.pressKeyCodes, tc.wantEsc, tc.wantKeys)
+			}
+		})
+	}
+}
+
+func TestIsKeyboardVisibleStep(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		d := New(newTrackingClient(), &core.PlatformInfo{}, &keyboardShell{closed: !want})
+		res := d.Execute(&flow.IsKeyboardVisibleStep{})
+		if !res.Success || res.Data != want || res.Message != fmt.Sprint(want) {
+			t.Errorf("success=%v data %v message %q, want %v", res.Success, res.Data, res.Message, want)
+		}
+	}
+}
+
 // =============================================================================
 // isBrowserMode — pure helper
 // =============================================================================

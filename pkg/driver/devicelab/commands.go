@@ -1680,7 +1680,7 @@ func (d *Driver) eraseTextBrowser(chars int) *core.CommandResult {
 	return successResult(fmt.Sprintf("Erased %d characters", chars), nil)
 }
 
-func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
+func (d *Driver) hideKeyboard(step *flow.HideKeyboardStep) *core.CommandResult {
 	// While the keyboard is shown for the focused window, BACK is taken by the
 	// keyboard and the app never sees it. ESC is not: most keyboards pass it
 	// on, and the app can act on it, closing a dialog for example (#303). So
@@ -1690,6 +1690,22 @@ func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
 	if !d.isKeyboardVisible() {
 		return successResult("Keyboard not visible", nil)
 	}
+
+	// An explicit strategy sends only that key. The agent has no Appium
+	// endpoint: its own hide-keyboard call, which sends ESC, stands in for it.
+	switch strings.ToLower(strings.TrimSpace(step.Strategy)) {
+	case "":
+	case "appium", "escape", "esc":
+		return d.hideKeyboardWith("KEYCODE_ESCAPE", d.client.HideKeyboard)
+	case "back":
+		return d.hideKeyboardWith("BACK key", func() error {
+			return d.client.PressKeyCode(uiautomator2.KeyCodeBack)
+		})
+	default:
+		msg := fmt.Sprintf("Unknown hideKeyboard strategy: %q (valid: appium, escape/esc, back)", step.Strategy)
+		return errorResult(errors.New(msg), msg)
+	}
+
 	if d.imeServesFocusedWindow() {
 		if err := d.client.PressKeyCode(uiautomator2.KeyCodeBack); err == nil && d.waitKeyboardHidden() {
 			return successResult("Keyboard hidden", nil)
@@ -1706,6 +1722,19 @@ func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
 		return successResult("Keyboard hidden", nil)
 	}
 	return successResult("Hide keyboard (the keyboard is not the focused app's)", nil)
+}
+
+// hideKeyboardWith sends one key for an explicit strategy, and fails when the
+// keyboard is still shown after it.
+func (d *Driver) hideKeyboardWith(name string, send func() error) *core.CommandResult {
+	err := send()
+	if d.waitKeyboardHidden() {
+		return successResult("Keyboard hidden via "+name, nil)
+	}
+	if err == nil {
+		err = errors.New("the keyboard is still shown")
+	}
+	return errorResult(err, fmt.Sprintf("%s failed to hide keyboard: %v", name, err))
 }
 
 var (
