@@ -230,7 +230,7 @@ def _write_artifact_summary(exit_status: int) -> None:
         )
 
     server_log_path = Path(str(metadata.get("serverLogPath", "")))
-    if server_log_path.exists():
+    if server_log_path.is_file():
         artifacts.append(
             {
                 "name": server_log_path.name,
@@ -252,7 +252,7 @@ def _write_artifact_summary(exit_status: int) -> None:
 
     if exit_status != 0:
         summary["failureTails"] = {
-            "server": _tail_file(server_log_path) if server_log_path.exists() else "",
+            "server": _tail_file(server_log_path) if server_log_path.is_file() else "",
             "pytest": _tail_file(pytest_log_path) if pytest_log_path.exists() else "",
         }
 
@@ -485,7 +485,7 @@ def _capture_failure_diagnostics(test_name: str, client: MaestroClient | None) -
     # Get server log tail
     worker_metadata = _resolve_worker_metadata(_SESSION_WORKER_ID)
     server_log_path = Path(str(worker_metadata.get("serverLogPath", "")))
-    if server_log_path.exists():
+    if server_log_path.is_file():
         log_content = _tail_file(server_log_path, max_lines=200)
         log_file = run_dir / f"{test_safe}-{timestamp}-server.log"
         log_file.write_text(log_content, encoding="utf-8")
@@ -527,10 +527,14 @@ _CURRENT_CLIENT: MaestroClient | None = None
 
 
 @pytest.fixture(autouse=True)
-def _track_client(client: MaestroClient) -> Generator[None, None, None]:
-    """Track the current client for diagnostic capture."""
+def _track_client(request: pytest.FixtureRequest) -> Generator[None, None, None]:
+    """Track the current client for diagnostic capture.
+
+    Tests that do not use ``client`` (the unit tests) must not start a server.
+    """
     global _CURRENT_CLIENT
-    _CURRENT_CLIENT = client
+    if "client" in request.fixturenames:
+        _CURRENT_CLIENT = request.getfixturevalue("client")
     yield
     _CURRENT_CLIENT = None
 

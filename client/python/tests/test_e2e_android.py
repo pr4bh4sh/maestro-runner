@@ -26,8 +26,8 @@ SERVER_URL = os.environ.get("MAESTRO_SERVER_URL", "http://localhost:9999")
 def session_id(client):
     """Reuse the conftest-managed session instead of opening a second one.
 
-    The shared conftest already opens a session per test process (via the
-    autouse ``_track_client`` fixture -> ``client`` fixture). Opening another
+    The shared conftest already opens a session per test process (the
+    ``client`` fixture). Opening another
     session here would hit the uiautomator2 device lock
     (``/tmp/uia2-<serial>.sock`` → "device already in use"). Reusing the
     existing session keeps the raw-HTTP assertions below intact while staying
@@ -50,6 +50,7 @@ def _execute(session_id: str, step: dict) -> dict:
 # ---- Tests (run in order via pytest-ordering or alphabetical naming) ----
 
 
+@pytest.mark.usefixtures("maestro_server")
 def test_01_server_status():
     """Server is reachable and healthy."""
     resp = requests.get(f"{SERVER_URL}/status")
