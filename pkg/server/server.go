@@ -123,6 +123,10 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// net/http notices that the client hung up only once the body is read to
+	// its end, and Decode stops at the end of the JSON value.
+	_, _ = io.Copy(io.Discard, r.Body)
+
 	driver, cleanup, err := s.CreateDriver(req)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to create driver: " + err.Error()})
@@ -130,6 +134,22 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			"server request worker=%s method=%s path=%s status=%d duration_ms=%d error=%q platform=%s deviceId=%s",
 			serverWorkerID(), r.Method, r.URL.Path, http.StatusInternalServerError,
 			time.Since(started).Milliseconds(), err.Error(), req.PlatformName, req.DeviceID,
+		)
+		return
+	}
+
+	// The client hung up while the driver started, so nobody will learn the
+	// session's id to delete it. The check is before the id is registered or
+	// sent: a client that hangs up after its answer keeps its session.
+	if r.Context().Err() != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		logger.Info("Client left before its %s session was ready; closed it", req.PlatformName)
+		serverTracef(
+			"server request worker=%s method=%s path=%s duration_ms=%d error=%q platform=%s deviceId=%s",
+			serverWorkerID(), r.Method, r.URL.Path, time.Since(started).Milliseconds(),
+			"client disconnected; session closed", req.PlatformName, req.DeviceID,
 		)
 		return
 	}
