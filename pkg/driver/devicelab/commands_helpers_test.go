@@ -1020,16 +1020,24 @@ func TestHideKeyboard_NoDevice_SucceedsImmediately(t *testing.T) {
 type keyboardShell struct {
 	closed   bool
 	focusPkg string
+	focus    string // the focused window's title, instead of focusPkg's activity
+	noOwner  bool   // the keyboard's client process cannot be read
 }
 
 func (k *keyboardShell) Shell(cmd string) (string, error) {
 	switch {
 	case strings.HasPrefix(cmd, "cat /proc/4242/cmdline"):
+		if k.noOwner {
+			return "", errors.New("no such process")
+		}
 		return "com.app\x00", nil
 	case strings.Contains(cmd, "mCurrentFocus"):
 		pkg := k.focusPkg
 		if pkg == "" {
 			pkg = "com.app"
+		}
+		if k.focus != "" {
+			return "  mCurrentFocus=Window{3579058 u0 " + k.focus + "}", nil
 		}
 		return "  mCurrentFocus=Window{3579058 u0 " + pkg + "/" + pkg + ".Main}", nil
 	case k.closed:
@@ -1111,23 +1119,30 @@ func TestHideKeyboard_Strategy(t *testing.T) {
 		closesOnEsc bool
 		closesOnKey int
 		focusPkg    string
+		focus       string
+		noOwner     bool
 		wantOK      bool
 		wantEsc     int
 		wantKeys    []int
 		wantMsg     string
 	}{
-		"back":                      {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, wantOK: true, wantKeys: back, wantMsg: "via BACK"},
-		"back, keyboard stays":      {strategy: "back", closesOnEsc: true, wantKeys: back, wantMsg: "BACK key failed"},
-		"back, focus not confirmed": {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focusPkg: "com.other", wantOK: true, wantKeys: back, wantMsg: "via BACK"},
-		"escape":                    {strategy: "escape", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
-		"escape, keyboard stays":    {strategy: "escape", closesOnKey: uiautomator2.KeyCodeBack, wantEsc: 1, wantMsg: "KEYCODE_ESCAPE failed"},
-		"esc, any case":             {strategy: " ESC ", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
-		"appium":                    {strategy: "appium", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
-		"unknown":                   {strategy: "swipe", closesOnEsc: true, wantMsg: `Unknown hideKeyboard strategy: "swipe"`},
-		"back, no keyboard":         {strategy: "back", hidden: true, wantOK: true, wantMsg: "Keyboard not visible"},
+		"back":                 {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		"back, keyboard stays": {strategy: "back", closesOnEsc: true, wantKeys: back, wantMsg: "BACK key failed"},
+		// BACK would go to the other app and navigate it.
+		"back, another app has focus": {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focusPkg: "com.other", wantMsg: "another app has focus"},
+		"back, owner unreadable":      {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focusPkg: "com.other", noOwner: true, wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		// A popup window names no app: it can be the keyboard's own app's.
+		"back, a popup has focus": {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focus: "PopupWindow:ab12", wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		"escape":                  {strategy: "escape", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"escape, keyboard stays":  {strategy: "escape", closesOnKey: uiautomator2.KeyCodeBack, wantEsc: 1, wantMsg: "KEYCODE_ESCAPE failed"},
+		"esc, any case":           {strategy: " ESC ", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"appium":                  {strategy: "Appium", closesOnEsc: true, wantMsg: "use back or escape"},
+		"appium, no keyboard":     {strategy: "appium", hidden: true, wantMsg: "use back or escape"},
+		"unknown":                 {strategy: "swipe", closesOnEsc: true, wantMsg: `Unknown hideKeyboard strategy: "swipe"`},
+		"back, no keyboard":       {strategy: "back", hidden: true, wantOK: true, wantMsg: "Keyboard not visible"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			shell := &keyboardShell{closed: tc.hidden, focusPkg: tc.focusPkg}
+			shell := &keyboardShell{closed: tc.hidden, focusPkg: tc.focusPkg, focus: tc.focus, noOwner: tc.noOwner}
 			client := &escKeyboardClient{trackingClient: newTrackingClient(), shell: shell, closesOnEsc: tc.closesOnEsc, closesOnKey: tc.closesOnKey}
 			res := New(client, &core.PlatformInfo{}, shell).Execute(&flow.HideKeyboardStep{Strategy: tc.strategy})
 

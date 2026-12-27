@@ -1681,6 +1681,14 @@ func (d *Driver) eraseTextBrowser(chars int) *core.CommandResult {
 }
 
 func (d *Driver) hideKeyboard(step *flow.HideKeyboardStep) *core.CommandResult {
+	strategy := strings.ToLower(strings.TrimSpace(step.Strategy))
+	if strategy == "appium" {
+		// The agent's own hide-keyboard call sends ESC, which can close a
+		// dialog with the keyboard, so it does not stand in for Appium's.
+		msg := `hideKeyboard strategy "appium" is not available on the DeviceLab driver: use back or escape`
+		return errorResult(errors.New(msg), msg)
+	}
+
 	// While the keyboard is shown for the focused window, BACK is taken by the
 	// keyboard and the app never sees it. ESC is not: most keyboards pass it
 	// on, and the app can act on it, closing a dialog for example (#303). So
@@ -1691,22 +1699,25 @@ func (d *Driver) hideKeyboard(step *flow.HideKeyboardStep) *core.CommandResult {
 		return successResult("Keyboard not visible", nil)
 	}
 
-	// An explicit strategy sends only that key. The agent has no Appium
-	// endpoint: its own hide-keyboard call, which sends ESC, stands in for it.
-	switch strings.ToLower(strings.TrimSpace(step.Strategy)) {
+	// An explicit strategy sends only that key.
+	switch strategy {
 	case "":
-	case "appium", "escape", "esc":
+	case "escape", "esc":
 		return d.hideKeyboardWith("KEYCODE_ESCAPE", d.client.HideKeyboard)
 	case "back":
+		if _, otherApp := d.imeFocus(); otherApp {
+			msg := "BACK key not sent: the keyboard belongs to an app that is not in front, another app has focus and would take the key"
+			return errorResult(errors.New(msg), msg)
+		}
 		return d.hideKeyboardWith("BACK key", func() error {
 			return d.client.PressKeyCode(uiautomator2.KeyCodeBack)
 		})
 	default:
-		msg := fmt.Sprintf("Unknown hideKeyboard strategy: %q (valid: appium, escape/esc, back)", step.Strategy)
+		msg := fmt.Sprintf("Unknown hideKeyboard strategy: %q (valid: escape/esc, back)", step.Strategy)
 		return errorResult(errors.New(msg), msg)
 	}
 
-	if d.imeServesFocusedWindow() {
+	if focused, _ := d.imeFocus(); focused {
 		if err := d.client.PressKeyCode(uiautomator2.KeyCodeBack); err == nil && d.waitKeyboardHidden() {
 			return successResult("Keyboard hidden", nil)
 		}
@@ -1739,28 +1750,30 @@ func (d *Driver) hideKeyboardWith(name string, send func() error) *core.CommandR
 
 var (
 	imeClientPid = regexp.MustCompile(`mCurClient=ClientState\{[^}]*mPid=(\d+)`)
-	focusWindow  = regexp.MustCompile(`mCurrentFocus=Window\{\S+ u\d+ ([^/\s}]+)`)
+	focusWindow  = regexp.MustCompile(`mCurrentFocus=Window\{\S+ u\d+ ([^/\s}]+)(/?)`)
 )
 
-// imeServesFocusedWindow reports whether the shown keyboard belongs to the
-// window that has focus, the one a BACK key goes to: the input method's client
-// process is the focused window's app. Only then does the keyboard take the
-// BACK and the app never see it. Anything unreadable answers false.
-func (d *Driver) imeServesFocusedWindow() bool {
+// imeFocus reports whose window has focus while the keyboard is shown, the one
+// a BACK key goes to. focused: the input method's client process is the
+// focused window's app. Only then does the keyboard take the BACK and the app
+// never see it. otherApp: the focused window is an activity of a different
+// app. Both are false when that cannot be read, or when the focused window's
+// title names no activity, as a popup's does.
+func (d *Driver) imeFocus() (focused, otherApp bool) {
 	if d.device == nil {
-		return false
+		return false, false
 	}
 	ime, err := d.device.Shell("dumpsys input_method")
 	if err != nil || !strings.Contains(ime, "mInputShown=true") {
-		return false
+		return false, false
 	}
 	m := imeClientPid.FindStringSubmatch(ime)
 	if m == nil {
-		return false
+		return false, false
 	}
 	cmdline, err := d.device.Shell("cat /proc/" + m[1] + "/cmdline")
 	if err != nil {
-		return false
+		return false, false
 	}
 	client := strings.TrimRight(strings.TrimSpace(cmdline), "\x00")
 	if i := strings.IndexAny(client, ":\x00"); i >= 0 {
@@ -1768,10 +1781,13 @@ func (d *Driver) imeServesFocusedWindow() bool {
 	}
 	win, err := d.device.Shell("dumpsys window | grep mCurrentFocus")
 	if err != nil {
-		return false
+		return false, false
 	}
 	f := focusWindow.FindStringSubmatch(win)
-	return client != "" && f != nil && f[1] == client
+	if client == "" || f == nil {
+		return false, false
+	}
+	return f[1] == client, f[1] != client && f[2] == "/"
 }
 
 // waitKeyboardHidden waits for the keyboard's close animation (~300ms).
