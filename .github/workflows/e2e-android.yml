@@ -333,6 +333,26 @@ jobs:
             ctrf/
           retention-days: 14
 
+      # Shows what the server was doing when a client request timed out. This
+      # repository is public: a failed DeviceLab start logs its adb command,
+      # which holds the agent's one-time token, so mask it.
+      - name: Collect server logs
+        if: always()
+        run: |
+          mkdir -p server-logs/python server-logs/typescript
+          cp client/python/maestro-server.log server-logs/python/ || true
+          cp -r client/typescript/reports client/typescript/maestro-server.log server-logs/typescript/ || true
+          cp /tmp/devicelab-driver-client.log server-logs/ || true
+          find server-logs -type f -exec sed -i -E 's/-e token [^ "]+/-e token ***/g' {} +
+
+      - name: Upload server logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: e2e-android-server-logs-${{ matrix.driver }}
+          path: server-logs/
+          retention-days: 3
+
       - name: Publish test results
         if: always()
         uses: ctrf-io/github-test-reporter@v1
