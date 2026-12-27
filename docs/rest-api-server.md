@@ -6,6 +6,8 @@
 
 **The server has no authentication, and it listens on all network interfaces, not only on localhost.** Anyone who can reach the port can use it. Run it on a trusted network, or block the port with a firewall.
 
+A firewall does not stop a web page that is open in a browser on the server machine. Such a page can send requests to `localhost:9999`, and the server accepts them. Do not browse untrusted sites on that machine while the server runs.
+
 Web sessions raise the stakes. A client can:
 
 - open any URL that the server machine can open, including `file://` paths and internal sites, and read the page
@@ -74,8 +76,11 @@ curl -X POST http://localhost:9999/session \
 | `ios` | `devicelab` (default), `wda`, `devicelab-legacy` |
 | `web` | Chrome or Chromium |
 
+- The `mock` platform (or `"driver": "mock"`) is for trying out a client. It touches no device and reports success for every step without doing anything, so a passing result there means nothing.
 - Appium works for Android only, and the device must be visible to `adb` on the server machine. On iOS, `appium` is not supported: the server starts WebDriverAgent instead.
 - `--user-data-dir` allows one web session at a time, because Chrome locks its profile.
+
+If the client disconnects before it gets the `sessionId`, the server closes the session. For `web`, creating a session fails if the page has not finished loading after 60 seconds.
 
 ## Run a step
 
