@@ -185,7 +185,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	pages, err := browser.Timeout(cdpSetupTimeout).Pages()
 	if err != nil || len(pages) == 0 {
 		logger.Info("[cdp:6-browser] no pages found in WebView (err=%v)", err)
-		browser.Close()
+		closeBrowser(browser)
 		dialer.close()
 		_ = m.forwarder.RemoveSocketForward(socketPath)
 		_ = os.Remove(socketPath)
@@ -205,7 +205,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	// the socket deadline.
 	pageInfo, err := page.Timeout(cdpSetupTimeout).Info()
 	if err != nil && cdpSessionDead(err) {
-		browser.Close()
+		closeBrowser(browser)
 		return fail("[cdp:6-browser] reading the page failed: %v", fmt.Errorf("failed to read WebView page: %w", err))
 	}
 	pageURL := ""
@@ -218,7 +218,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	logger.Info("[cdp:7-ready] injecting JS helper into WebView")
 	if _, err := page.Timeout(cdpSetupTimeout).EvalOnNewDocument(webViewJSHelper); err != nil {
 		if cdpSessionDead(err) {
-			browser.Close()
+			closeBrowser(browser)
 			return fail("[cdp:7-ready] injecting the JS helper failed: %v", fmt.Errorf("failed to set up WebView: %w", err))
 		}
 		logger.Warn("[cdp:7-ready] failed to inject JS helper for future navigations: %v", err)
@@ -226,7 +226,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	m.helperBroken = false
 	if _, err := page.Timeout(cdpSetupTimeout).Evaluate(rod.Eval(webViewJSHelper)); err != nil {
 		if cdpSessionDead(err) {
-			browser.Close()
+			closeBrowser(browser)
 			return fail("[cdp:7-ready] injecting the JS helper failed: %v", fmt.Errorf("failed to set up WebView: %w", err))
 		}
 		logger.Info("[cdp:7-ready] failed to inject JS helper into current page: %v — will not re-inject", err)
@@ -334,7 +334,7 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 	}
 	pages, err := browser.Timeout(10 * time.Second).Pages()
 	if err != nil || len(pages) == 0 {
-		browser.Close()
+		closeBrowser(browser)
 		return nil, fmt.Errorf("eval connection: no pages")
 	}
 	// pages came off a browser clone carrying a 10s timeout context, and the page
@@ -343,7 +343,7 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 	// the checkout worked; later reads and the submit-button click silently
 	// failed). Re-base the page on a fresh background context so each eval's own
 	// page.Timeout(iframeEvalTimeout) is the only deadline. The connection is torn
-	// down explicitly via browser.Close() on disconnect.
+	// down explicitly via closeBrowser on disconnect.
 	page := pages.First().Context(context.Background())
 
 	m.mu.Lock()
@@ -351,7 +351,7 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 	if m.evalPageRef != nil || m.socketPath != socketPath {
 		existing := m.evalPageRef
 		m.mu.Unlock()
-		browser.Close()
+		closeBrowser(browser)
 		if existing != nil {
 			return existing, nil
 		}
@@ -367,7 +367,7 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 // closeEvalConnection tears down the dedicated eval connection.
 func (m *webViewManager) closeEvalConnection() {
 	if m.evalBrowser != nil {
-		m.evalBrowser.Close()
+		closeBrowser(m.evalBrowser)
 		m.evalBrowser = nil
 	}
 	m.evalPageRef = nil
@@ -1026,7 +1026,7 @@ func (m *webViewManager) connectBrowserViaHTTP(cdpInfo *core.CDPInfo, cdpType st
 	page, err := browser.PageFromTarget(targetID)
 	if err != nil {
 		logger.Info("[cdp:7-browser] PageFromTarget failed: %v", err)
-		_ = browser.Close()
+		closeBrowser(browser)
 		_ = m.forwarder.RemoveSocketForward(socketPath)
 		_ = os.Remove(socketPath)
 		return fmt.Errorf("failed to create Rod page: %w", err)
@@ -1279,6 +1279,16 @@ func (m *webViewManager) closeOpenedTabs() {
 	m.closeOtherTabs(socketPath, targets, "")
 }
 
+// closeBrowser ends a Rod connection, waiting at most cdpCallTimeout for the
+// answer. The WebView of an app in the background can stop answering while its
+// socket stays open, and Rod's own Close then waits for good, with the
+// manager's lock held (#66).
+func closeBrowser(b *rod.Browser) {
+	if err := b.Timeout(cdpCallTimeout).Close(); err != nil {
+		logger.Debug("[cdp:close] closing Rod browser: %v", err)
+	}
+}
+
 // disconnect closes the Rod connection and cleans up ADB forwarding.
 func (m *webViewManager) disconnect() {
 	m.mu.Lock()
@@ -1289,7 +1299,7 @@ func (m *webViewManager) disconnect() {
 func (m *webViewManager) disconnectLocked() {
 	if m.browser != nil {
 		logger.Info("[cdp:disconnect] closing Rod browser (type=%s, socket=%s)", m.cdpType, m.socketPath)
-		_ = m.browser.Close()
+		closeBrowser(m.browser)
 		m.browser = nil
 	}
 	m.page = nil
@@ -1317,7 +1327,7 @@ func (m *webViewManager) cleanup() {
 
 	if m.browser != nil {
 		logger.Info("[cdp:cleanup] closing Rod browser (type=%s)", cdpType)
-		_ = m.browser.Close()
+		closeBrowser(m.browser)
 		m.browser = nil
 	}
 	m.page = nil
