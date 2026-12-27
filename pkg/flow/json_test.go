@@ -445,3 +445,29 @@ func TestStepType_JSONRoundTrip(t *testing.T) {
 		t.Errorf("expected type 'tapOn' in JSON, got %v", m["type"])
 	}
 }
+
+// Clients send index as a string. It must select the way the same index does
+// when written in YAML, 0 included.
+func TestUnmarshalStep_IndexMatchesYAML(t *testing.T) {
+	for _, index := range []string{"", "0", "1", "-1", "2.0"} {
+		yamlIndex, jsonIndex := "", ""
+		if index != "" {
+			yamlIndex, jsonIndex = ", index: "+index, `,"index":"`+index+`"`
+		}
+		f, err := Parse([]byte("- tapOn: {text: Schedule"+yamlIndex+"}"), "flow.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, err := UnmarshalStep([]byte(`{"type":"tapOn","selector":{"text":"Schedule"` + jsonIndex + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromYAML, fromJSON := f.Steps[0].(*TapOnStep).Selector, step.(*TapOnStep).Selector
+		if !reflect.DeepEqual(fromJSON, fromYAML) {
+			t.Errorf("index %q: JSON selector %+v, YAML selector %+v", index, fromJSON, fromYAML)
+		}
+		if got, want := fromJSON.HasIndex(), index != ""; got != want {
+			t.Errorf("index %q: HasIndex() = %v, want %v", index, got, want)
+		}
+	}
+}
