@@ -136,6 +136,13 @@ func NewDriver(client *Client, info *core.PlatformInfo, udid string) *Driver {
 func (d *Driver) PrepareForFlow(steps []flow.Step) {
 	d.flowPromptButtons, d.flowAnswersAnyPrompt = promptButtonsNamed(steps)
 	d.flowAnswersAlerts = d.flowAnswersAnyPrompt || len(d.flowPromptButtons) > 0
+
+	// A crash loop is diagnosed for the flow it happened in. The next flow
+	// launches the app again, so it gets its own count; if the app still dies,
+	// that flow stops after crashLoopThreshold errors of its own.
+	d.crashAbortReason = ""
+	d.appDeathCount = 0
+
 	for _, s := range steps {
 		launchApp, ok := s.(*flow.LaunchAppStep)
 		if !ok {
@@ -278,7 +285,7 @@ func (d *Driver) WaitsAroundTaps() bool { return true }
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	start := time.Now()
 
-	// If we've already detected a crash-loop on this driver, every
+	// If we've already detected a crash-loop in this flow, every
 	// subsequent step short-circuits with the same actionable error.
 	// Avoids spamming the user with the same diagnosis on every step.
 	if d.crashAbortReason != "" {
@@ -478,24 +485,44 @@ func (d *Driver) settleScreen() string {
 
 // settleScreenWithin is settleScreen with its own cap.
 func (d *Driver) settleScreenWithin(limit time.Duration) string {
+	hash, _, _ := d.waitForStillScreen(limit)
+	return hash
+}
+
+// waitForStillScreen is the loop behind settleScreen: it also reports whether
+// the screen held still within the limit, and the error that ended the wait
+// when a screenshot could not be taken.
+func (d *Driver) waitForStillScreen(limit time.Duration) (hash string, still bool, err error) {
 	start := time.Now()
-	prev := ""
 	for {
 		shot, err := d.client.Screenshot()
 		if err != nil || len(shot) == 0 {
-			return prev
+			return hash, false, err
 		}
 		sum := sha256.Sum256(shot)
 		cur := hex.EncodeToString(sum[:])
-		if cur == prev {
-			return cur
+		if cur == hash {
+			return cur, true, nil
 		}
-		prev = cur
+		hash = cur
 		if time.Since(start) >= limit {
 			logger.Debug("[wda] screen still changing after %v — continuing", limit)
-			return cur
+			return cur, false, nil
 		}
 	}
+}
+
+// WaitForSettle is the settle a tap's waitToSettleTimeoutMs asks for: up to
+// timeoutMs for two screenshots in a row to be identical, as settleScreen.
+// Without it the executor compares hierarchies, two reads before the tap and
+// two after it, and a page source takes seconds on a real iPhone. quietMs is
+// not used: two identical screenshots are this driver's test for a still
+// screen, as they are Maestro's on iOS. screenMayMove stays as it is: the
+// screen can start to move after this wait (an answer from the network opens
+// a sheet), so the next action still settles.
+func (d *Driver) WaitForSettle(timeoutMs, _ int) (bool, error) {
+	_, still, err := d.waitForStillScreen(time.Duration(timeoutMs) * time.Millisecond)
+	return still, err
 }
 
 // resumeSettleLimit caps the wait after a backgrounded app is brought back.
@@ -1347,6 +1374,9 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector, allElements []*Parse
 		}
 		if len(anchors) == 0 {
 			return nil, notFound("anchor element not found")
+		}
+		if filterType == filterChildOf && strings.TrimSpace(anchorSelector.Index) == "" && !anchorSelector.HasElementCriteria() && len(anchorSelector.ContainsDescendants) > 0 {
+			anchors = core.NearestAnchorsFirst(anchors, elementParent)
 		}
 
 		var matchingCandidates []*ParsedElement

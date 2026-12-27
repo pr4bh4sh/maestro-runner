@@ -24,7 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **`retryTapIfNoChange: false` reads no hierarchy.** It was treated like `true` for the reads around a tap: two hierarchy reads per tap for nothing. Unset is still off, as in Maestro.
 
+**WDA: `waitToSettleTimeoutMs` compares screenshots, not hierarchies.** The step read the page source at least twice before the tap and twice after it, and one read takes about two seconds on a real iPhone, so a tap with `waitToSettleTimeoutMs: 500` took some eight seconds. After the tap it now waits, up to the same timeout, for two screenshots in a row to be identical, which is how this driver already settles before a step and how Maestro first checks on iOS. Before the tap the option no longer adds a wait of its own: the driver's settle, up to 3 s after a step that can move the screen, is what remains there. `retryTapIfNoChange: true` still compares hierarchies, and settles on screenshots as well.
+
 ### Added
+
+**WDA: `--launch-env NAME=value` sets an environment variable for every launch the runner makes.** It is repeatable, and covers the launch that comes with a new session as well as each `launchApp`, whose own `environment` wins for the same name. An app that iOS starts itself, for an `openLink` or a tap on its icon, does not get it. It is for what a whole run needs and a flow should not carry, such as a library search path on a real iPhone; on a simulator `launchctl setenv` could do it, and a device has no such place.
 
 **`repeat` takes `timeout:` (ms).** Once it has passed, no new round starts; the round running finishes and the step passes. It takes `${...}`. A `while` without `times` or `timeout` still stops at 1000 rounds, and now says so.
 
@@ -46,6 +50,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 **JUnit carries each flow's tags** as `<property name="tags" value="smoke, auth"/>`, as Maestro writes them. `report.json` is unchanged.
 
 ### Fixed
+
+**DeviceLab iOS: a real iPhone on iOS 17 or later starts even though Xcode 16 logs "The device is passcode protected".** Xcode 16 writes that line (`DTDKRemoteDeviceConnection`, `com.apple.mobile.notification_proxy`) for unlocked iOS 17+ devices while the test session starts normally. The driver read it as a locked phone, stopped xcodebuild and failed the start with "the iPhone is locked", with no retry. The lock messages now count only once xcodebuild has exited. A phone that is really locked still fails the start: xcodebuild exits with the message, prints nothing for the stall window, or the agent does not answer in time.
+
+**WDA: an app that crashes on launch in one flow does not fail the flows after it.** After four "app is not running" or lost-session errors within six seconds, with no step passing in between, the driver stops the flow with the crash diagnosis. It kept that verdict for as long as it lived, so in a folder run every later flow on the device failed at its first step with the same message. The verdict and the count now end with the flow, so errors in separate flows no longer add up to one. A flow whose own app keeps crashing still stops the same way.
+
+**`childOf` with an anchor that is only `containsDescendants` acts in the nearest container that holds a match ([#309](https://github.com/devicelab-dev/maestro-runner/issues/309)).** `childOf: {containsDescendants: [{text: "B"}]}` matches every element whose bounds hold "B", up to the root, and the anchors were tried in document order, so the root won and the step acted on the first match on the screen: in a list, the first row's button, whichever row held "B". The anchors are now tried from the innermost out, so in a list the step acts in the row that holds "B", which is what Maestro does on such a list. An `index:` on the step now counts inside that row, not over the whole screen. An anchor with an `id`, `text`, size, state or `index:` of its own is unchanged. In the DeviceLab Android, UIAutomator2, Appium and WDA drivers.
 
 **DeviceLab Android: a check right after leaving Chrome looks in the app too.** With `assertVisible`, `assertNotVisible` or `extendedWaitUntil` as the first step after Back from Chrome, the step asked the page whose connection had just closed: the visible checks failed at once with `EOF`, and `assertNotVisible` passed whatever the app showed. They now look in the app, in the time the step has left. With the browser still in front, a page that does not answer a visible check is asked again until the step's time is up.
 
