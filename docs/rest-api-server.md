@@ -80,7 +80,7 @@ curl -X POST http://localhost:9999/session \
 - Appium works for Android only, and the device must be visible to `adb` on the server machine. On iOS, `appium` is not supported: the server starts WebDriverAgent instead.
 - `--user-data-dir` allows one web session at a time, because Chrome locks its profile.
 
-If the client disconnects before it gets the `sessionId`, the server closes the session. For `web`, creating a session fails if the page has not finished loading after 60 seconds.
+If the client disconnects while the session is being created, the server closes the session. If the connection drops while the answer is being sent, the session stays open until the server restarts. For `web`, creating a session fails if the page has not finished loading after 60 seconds.
 
 ## Run a step
 
