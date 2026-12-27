@@ -2,12 +2,14 @@ package core
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func encodePNG(t *testing.T, w, h int, fill color.Color) []byte {
@@ -257,5 +259,93 @@ func TestWriteScreenshotDiff_DrawsRectangleOverlay(t *testing.T) {
 	}
 	if !foundBorder {
 		t.Error("expected a red rectangle border around the differing region")
+	}
+}
+
+func TestWaitForScreenStatic(t *testing.T) {
+	black := encodePNG(t, 10, 10, color.Black)
+	white := encodePNG(t, 10, 10, color.White)
+	errFirst, errLast := errors.New("device busy"), errors.New("connection refused")
+
+	for name, tc := range map[string]struct {
+		// shot answers the nth capture, counted from 0.
+		shot        func(n int) ([]byte, error)
+		wantSettled bool
+		wantErr     error
+		wantDiffs   bool
+	}{
+		"settles": {
+			shot:        func(n int) ([]byte, error) { return black, nil },
+			wantSettled: true, wantDiffs: true,
+		},
+		"settles after failed captures": {
+			shot: func(n int) ([]byte, error) {
+				if n < 2 {
+					return nil, errFirst
+				}
+				return black, nil
+			},
+			wantSettled: true, wantDiffs: true,
+		},
+		"never settles": {
+			shot: func(n int) ([]byte, error) {
+				if n%2 == 0 {
+					return black, nil
+				}
+				return white, nil
+			},
+			wantDiffs: true,
+		},
+		"never settles, some captures fail": {
+			shot: func(n int) ([]byte, error) {
+				switch n {
+				case 0:
+					return black, nil
+				case 1:
+					return white, nil
+				}
+				return nil, errLast
+			},
+			wantDiffs: true,
+		},
+		"every capture fails": {
+			shot: func(n int) ([]byte, error) {
+				if n == 0 {
+					return nil, errFirst
+				}
+				return nil, errLast
+			},
+			wantErr: errLast,
+		},
+		"every second capture fails": {
+			shot: func(n int) ([]byte, error) {
+				if n%2 == 0 {
+					return black, nil
+				}
+				return nil, errLast
+			},
+			wantErr: errLast,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			res := WaitForScreenStatic(func() ([]byte, error) {
+				calls++
+				return tc.shot(calls - 1)
+			}, 100*time.Millisecond, time.Millisecond, time.Millisecond, 0.005)
+
+			if res.Settled != tc.wantSettled {
+				t.Errorf("Settled = %v, want %v", res.Settled, tc.wantSettled)
+			}
+			if res.Err != tc.wantErr {
+				t.Errorf("Err = %v, want %v", res.Err, tc.wantErr)
+			}
+			if got := len(res.Diffs) > 0; got != tc.wantDiffs {
+				t.Errorf("Diffs = %v, want any: %v", res.Diffs, tc.wantDiffs)
+			}
+			if !tc.wantSettled && (res.Iterations < 2 || res.Elapsed < 100*time.Millisecond) {
+				t.Errorf("gave up after %d iteration(s), %v; want retries until the timeout", res.Iterations, res.Elapsed)
+			}
+		})
 	}
 }
