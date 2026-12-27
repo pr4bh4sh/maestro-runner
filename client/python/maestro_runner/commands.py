@@ -79,6 +79,33 @@ def tap_on(
     return step
 
 
+# tapOn fields that sit beside the selector (Go flow.BaseStep and flow.TapOnStep).
+_TAP_ON_STEP_KEYS = frozenset({
+    "type", "optional", "label", "timeout", "platform",
+    "longPress", "repeat", "delay", "duration", "point",
+    "retryTapIfNoChange", "waitUntilVisible", "waitToSettleTimeoutMs",
+})
+
+
+def tap_on_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Build an optional tapOn step from one ``tap_first_match`` entry.
+
+    An entry with a ``selector`` key is sent as is. Otherwise every key that is
+    not a tapOn field, such as ``text`` or ``id``, goes into the selector.
+    """
+    step: dict[str, Any] = {"type": "tapOn", "optional": True}
+    if "selector" in candidate:
+        return {**step, **candidate}
+    selector: dict[str, Any] = {}
+    for key, value in candidate.items():
+        (step if key in _TAP_ON_STEP_KEYS else selector)[key] = value
+    if selector.get("index") is not None:
+        selector["index"] = str(selector["index"])
+    if selector:
+        step["selector"] = selector
+    return step
+
+
 def input_text(text: str, *, label: str | None = None) -> dict[str, Any]:
     step: dict[str, Any] = {"type": "inputText", "text": text}
     if label is not None:

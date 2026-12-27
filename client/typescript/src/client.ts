@@ -273,14 +273,19 @@ export class MaestroClient {
 
   // --- Self-healing multi-selector tap ---
 
+  /**
+   * Try each selector in order; return on the first successful tap.
+   *
+   * Each entry is a selector such as `{ text: "OK" }` or `{ id: "ok" }`.
+   * `{ selector: ... }` works too.
+   */
   async tapFirstMatch(
     selectors: Record<string, unknown>[],
     step: string = "",
   ): Promise<ExecutionResult> {
     let lastResult: ExecutionResult | undefined;
     for (const sel of selectors) {
-      const tapStep: Step = { type: "tapOn", optional: true, ...sel };
-      const result = await this.executeStep(tapStep);
+      const result = await this.executeStep(commands.tapOnCandidate(sel));
       if (result.success) return result;
       lastResult = result;
     }

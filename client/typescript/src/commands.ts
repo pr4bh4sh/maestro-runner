@@ -57,6 +57,31 @@ export function tapOn(opts: {
   return step;
 }
 
+/** tapOn fields that sit beside the selector (Go flow.BaseStep and flow.TapOnStep). */
+const TAP_ON_STEP_KEYS = new Set([
+  "type", "optional", "label", "timeout", "platform",
+  "longPress", "repeat", "delay", "duration", "point",
+  "retryTapIfNoChange", "waitUntilVisible", "waitToSettleTimeoutMs",
+]);
+
+/**
+ * Build an optional tapOn step from one `tapFirstMatch` entry.
+ *
+ * An entry with a `selector` key is sent as is. Otherwise every key that is
+ * not a tapOn field, such as `text` or `id`, goes into the selector.
+ */
+export function tapOnCandidate(candidate: Record<string, unknown>): Step {
+  const step: Step = { type: "tapOn", optional: true };
+  if ("selector" in candidate) return { ...step, ...candidate };
+  const selector: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(candidate)) {
+    (TAP_ON_STEP_KEYS.has(key) ? step : selector)[key] = value;
+  }
+  if (selector.index != null) selector.index = String(selector.index);
+  if (Object.keys(selector).length > 0) step.selector = selector;
+  return step;
+}
+
 export function inputText(text: string, label?: string): Step {
   const step: Step = { type: "inputText", text };
   if (label != null) step.label = label;

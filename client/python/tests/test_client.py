@@ -413,6 +413,34 @@ class TestTapFirstMatch:
         with pytest.raises(StepError, match="no selectors provided"):
             client.tap_first_match([])
 
+    @pytest.mark.parametrize(
+        ("candidate", "expected"),
+        [
+            ({"text": "OK"}, {"selector": {"text": "OK"}}),
+            ({"id": "ok", "index": 1}, {"selector": {"id": "ok", "index": "1"}}),
+            (
+                {"text": "OK", "childOf": {"id": "dialog"}, "timeout": 500, "label": "ok"},
+                {
+                    "selector": {"text": "OK", "childOf": {"id": "dialog"}},
+                    "timeout": 500,
+                    "label": "ok",
+                },
+            ),
+            # Forms that already worked are sent unchanged.
+            ({"selector": "OK"}, {"selector": "OK"}),
+            (
+                {"selector": {"text": "OK"}, "longPress": True},
+                {"selector": {"text": "OK"}, "longPress": True},
+            ),
+            ({"point": "50%,50%"}, {"point": "50%,50%"}),
+        ],
+    )
+    def test_sent_json(self, mock, candidate, expected):
+        client = _make_client(mock)
+        mock.post(f"{BASE}/session/{SID}/execute", json={"success": True})
+        client.tap_first_match([candidate])
+        assert mock.last_request.json() == {"type": "tapOn", "optional": True, **expected}
+
 
 # ── Device queries ───────────────────────────────────────────────────────
 

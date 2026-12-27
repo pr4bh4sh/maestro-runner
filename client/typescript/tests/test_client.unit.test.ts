@@ -179,6 +179,33 @@ describe("MaestroClient (unit)", () => {
     await expect(client.tapFirstMatch([])).rejects.toBeInstanceOf(StepError);
   });
 
+  it.each<[Record<string, unknown>, Record<string, unknown>]>([
+    [{ text: "OK" }, { selector: { text: "OK" } }],
+    [{ id: "ok", index: 1 }, { selector: { id: "ok", index: "1" } }],
+    [
+      { text: "OK", childOf: { id: "dialog" }, timeout: 500, label: "ok" },
+      { selector: { text: "OK", childOf: { id: "dialog" } }, timeout: 500, label: "ok" },
+    ],
+    // Forms that already worked are sent unchanged.
+    [{ selector: "OK" }, { selector: "OK" }],
+    [
+      { selector: { text: "OK" }, longPress: true },
+      { selector: { text: "OK" }, longPress: true },
+    ],
+    [{ point: "50%,50%" }, { point: "50%,50%" }],
+  ])("tapFirstMatch sends %j as a selector", async (candidate, expected) => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { sessionId: SID }))
+      .mockResolvedValueOnce(jsonResponse(200, { success: true }));
+
+    const client = new MaestroClient(BASE);
+    await client.createSession({ platformName: "android" });
+    await client.tapFirstMatch([candidate]);
+
+    const body = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
+    expect(body).toEqual({ type: "tapOn", optional: true, ...expected });
+  });
+
   it("fetches device info", async () => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(200, { sessionId: SID }))
