@@ -295,9 +295,55 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 		s.StepType = stepType
 		return &s, nil
 
+	case StepDragAndDrop:
+		return decodeInto(data, &DragAndDropStep{})
+	case StepSetDarkMode:
+		return decodeInto(data, &SetDarkModeStep{})
+	case StepSetAirplaneMode:
+		return decodeInto(data, &SetAirplaneModeStep{})
+	case StepToggleAirplaneMode:
+		return decodeInto(data, &ToggleAirplaneModeStep{})
+	case StepOpenNotifications:
+		return decodeInto(data, &OpenNotificationsStep{})
+	case StepResetPermissions:
+		return decodeInto(data, &ResetPermissionsStep{})
+	case StepEvalWebViewScript:
+		return decodeInto(data, &EvalWebViewScriptStep{})
+	case StepRunWebViewScript:
+		return decodeInto(data, &RunWebViewScriptStep{})
+	case StepEvalBrowserScript:
+		return decodeInto(data, &EvalBrowserScriptStep{})
+	case StepSwitchTab:
+		return decodeInto(data, &SwitchTabStep{})
+	case StepCloseTab:
+		return decodeInto(data, &CloseTabStep{})
+	case StepGetConsoleLogs:
+		return decodeInto(data, &GetConsoleLogsStep{})
+	case StepClearConsoleLogs:
+		return decodeInto(data, &ClearConsoleLogsStep{})
+	case StepAssertNoJSErrors:
+		return decodeInto(data, &AssertNoJSErrorsStep{})
+	case StepMockNetwork:
+		return decodeInto(data, &MockNetworkStep{})
+	case StepSetNetworkConditions:
+		return decodeInto(data, &SetNetworkConditionsStep{})
+
+	// Only the YAML executor runs these: drivers have no script engine or AI
+	// check, and pass assertScreenshot without comparing any image.
+	case StepRunScript, StepEvalScript, StepAssertScreenshot, StepAssertWithAI:
+		return nil, fmt.Errorf("unsupported step type: %s (it runs only in a YAML flow)", stepType)
+
 	default:
 		return nil, fmt.Errorf("unsupported step type: %s", stepType)
 	}
+}
+
+// decodeInto fills step from data, StepType included: it is the "type" key.
+func decodeInto(data []byte, step Step) (Step, error) {
+	if err := json.Unmarshal(data, step); err != nil {
+		return nil, err
+	}
+	return step, nil
 }
 
 // MarshalJSON for Selector: if only Text is set, marshal as a plain string.

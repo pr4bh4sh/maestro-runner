@@ -254,15 +254,11 @@ func TestUnmarshalStep_SupportedStepTypes(t *testing.T) {
 // server cannot run" from a transport failure.
 func TestUnmarshalStep_UnsupportedStepTypeIsAnError(t *testing.T) {
 	unsupported := []StepType{
-		StepOpenNotifications,
 		StepInputRandomPersonName,
 		StepInputRandomText,
 		StepWaitUntil,
-		StepSetDarkMode,
 		StepAssertDarkMode,
-		StepEvalBrowserScript,
 		StepOpenTab,
-		StepAssertScreenshot,
 		StepStartRecording,
 		StepAddMedia,
 		StepDefineVariables,
@@ -279,6 +275,83 @@ func TestUnmarshalStep_UnsupportedStepTypeIsAnError(t *testing.T) {
 				t.Errorf("error %q should name the unsupported step type %q", err, stepType)
 			}
 		})
+	}
+}
+
+// TestUnmarshalStep_ClientPayloads decodes the JSON that the Python and
+// TypeScript clients build (client/python/maestro_runner/commands.py,
+// client/typescript/src/commands.ts) and compares every field.
+func TestUnmarshalStep_ClientPayloads(t *testing.T) {
+	base := func(st StepType) BaseStep { return BaseStep{StepType: st, StepLabel: "L"} }
+	tests := []struct {
+		payload string
+		want    Step
+	}{
+		{`{"type":"dragAndDrop","from":"50%, 80%","to":{"id":"slot-2"},"holdDuration":1500,"duration":800,"label":"L"}`,
+			&DragAndDropStep{BaseStep: base(StepDragAndDrop), From: Selector{Text: "50%, 80%"}, To: Selector{ID: "slot-2"}, HoldDuration: 1500, Duration: 800}},
+		{`{"type":"setDarkMode","enabled":true,"label":"L"}`, &SetDarkModeStep{BaseStep: base(StepSetDarkMode), Enabled: true}},
+		{`{"type":"setDarkMode","enabled":false,"label":"L"}`, &SetDarkModeStep{BaseStep: base(StepSetDarkMode)}},
+		{`{"type":"setAirplaneMode","enabled":true,"label":"L"}`, &SetAirplaneModeStep{BaseStep: base(StepSetAirplaneMode), Enabled: true}},
+		{`{"type":"setAirplaneMode","enabled":false,"label":"L"}`, &SetAirplaneModeStep{BaseStep: base(StepSetAirplaneMode)}},
+		{`{"type":"toggleAirplaneMode","label":"L"}`, &ToggleAirplaneModeStep{BaseStep: base(StepToggleAirplaneMode)}},
+		{`{"type":"openNotifications","label":"L"}`, &OpenNotificationsStep{BaseStep: base(StepOpenNotifications)}},
+		{`{"type":"resetPermissions","label":"L"}`, &ResetPermissionsStep{BaseStep: base(StepResetPermissions)}},
+		{`{"type":"evalWebViewScript","script":"return document.title","output":"title","label":"L"}`,
+			&EvalWebViewScriptStep{BaseStep: base(StepEvalWebViewScript), Script: "return document.title", Output: "title"}},
+		{`{"type":"runWebViewScript","file":"scripts/a.js","env":{"USER":"ann"},"output":"out","label":"L"}`,
+			&RunWebViewScriptStep{BaseStep: base(StepRunWebViewScript), File: "scripts/a.js", Env: map[string]string{"USER": "ann"}, Output: "out"}},
+		{`{"type":"evalBrowserScript","script":"return 1","output":"one","label":"L"}`,
+			&EvalBrowserScriptStep{BaseStep: base(StepEvalBrowserScript), Script: "return 1", Output: "one"}},
+		{`{"type":"switchTab","tabLabel":"docs","label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), TabLabel: "docs"}},
+		{`{"type":"switchTab","index":2,"label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), Index: 2}},
+		{`{"type":"switchTab","url":"*/help","label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), URL: "*/help"}},
+		{`{"type":"closeTab","label":"L"}`, &CloseTabStep{BaseStep: base(StepCloseTab)}},
+		{`{"type":"getConsoleLogs","output":"logs","label":"L"}`, &GetConsoleLogsStep{BaseStep: base(StepGetConsoleLogs), Output: "logs"}},
+		{`{"type":"clearConsoleLogs","label":"L"}`, &ClearConsoleLogsStep{BaseStep: base(StepClearConsoleLogs)}},
+		{`{"type":"assertNoJSErrors","label":"L"}`, &AssertNoJSErrorsStep{BaseStep: base(StepAssertNoJSErrors)}},
+		{`{"type":"mockNetwork","url":"*/api/users","method":"GET","response":{"status":503,"headers":{"Retry-After":"1"},"body":"{\"error\":\"down\"}"},"label":"L"}`,
+			&MockNetworkStep{BaseStep: base(StepMockNetwork), URL: "*/api/users", Method: "GET",
+				Response: MockResponseSpec{Status: 503, Headers: map[string]string{"Retry-After": "1"}, Body: `{"error":"down"}`}}},
+		{`{"type":"setNetworkConditions","offline":true,"latency":150.5,"downloadSpeed":500,"uploadSpeed":-1,"label":"L"}`,
+			&SetNetworkConditionsStep{BaseStep: base(StepSetNetworkConditions), Offline: true, Latency: 150.5, DownloadSpeed: 500, UploadSpeed: -1}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.payload, func(t *testing.T) {
+			got, err := UnmarshalStep([]byte(tt.payload))
+			if err != nil {
+				t.Fatalf("UnmarshalStep: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got  %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+
+	if _, err := UnmarshalStep([]byte(`{"type":"setDarkMode","enabled":"yes"}`)); err == nil {
+		t.Error("a field of the wrong type should be an error")
+	}
+}
+
+// TestUnmarshalStep_YAMLOnlyStepTypes: the clients can build these four, but
+// only the YAML executor runs them in full, so the server must refuse them
+// rather than report a result the driver did not earn.
+func TestUnmarshalStep_YAMLOnlyStepTypes(t *testing.T) {
+	for _, payload := range []string{
+		`{"type":"runScript","script":"output.a = 1","env":{"A":"1"}}`,
+		`{"type":"evalScript","script":"output.a = 1"}`,
+		`{"type":"assertScreenshot","path":"home","cropOn":"Card","thresholdPercentage":95}`,
+		`{"type":"assertWithAI","assertion":"the cart is empty"}`,
+	} {
+		step, err := UnmarshalStep([]byte(payload))
+		if err == nil {
+			t.Errorf("%s decoded to %v, want an error", payload, step)
+			continue
+		}
+		name := strings.Split(payload, `"`)[3]
+		if !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "YAML flow") {
+			t.Errorf("error %q should name %s and say it needs a YAML flow", err, name)
+		}
 	}
 }
 
