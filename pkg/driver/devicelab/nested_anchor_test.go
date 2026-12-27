@@ -55,3 +55,24 @@ func TestChildOfNestedContainsChild(t *testing.T) {
 		t.Errorf("tapped %+v, want the task row's more button at %v", info.Bounds, want)
 	}
 }
+
+// A nested anchor is measured by its own bounds, not by those of its clickable
+// parent: nothing is right of the whole row, but its more button is right of
+// the title.
+func TestRightOfNestedAnchorUsesItsOwnBounds(t *testing.T) {
+	elements, err := ParsePageSource(taskRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := flow.Selector{
+		ID:      "more",
+		RightOf: &flow.Selector{Text: "Folder", ChildOf: &flow.Selector{ID: "behind"}},
+	}
+	_, info, err := (&Driver{}).findElementRelativeWithElements(sel, elements)
+	if err != nil || info == nil {
+		t.Fatalf("got %+v, %v; want the folder row's more button", info, err)
+	}
+	if info.Bounds.X != 920 || info.Bounds.Y != 510 {
+		t.Errorf("got %+v, want the folder row's more button at 920,510", info.Bounds)
+	}
+}
