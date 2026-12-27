@@ -65,20 +65,27 @@ const TAP_ON_STEP_KEYS = new Set([
 ]);
 
 /**
- * Build an optional tapOn step from one `tapFirstMatch` entry.
+ * Build a tapOn step from one `tapFirstMatch` entry.
  *
- * An entry with a `selector` key is sent as is. Otherwise every key that is
+ * An entry with a `selector` key keeps it as is. Otherwise every key that is
  * not a tapOn field, such as `text` or `id`, goes into the selector.
  */
 export function tapOnCandidate(candidate: Record<string, unknown>): Step {
-  const step: Step = { type: "tapOn", optional: true };
-  if ("selector" in candidate) return { ...step, ...candidate };
-  const selector: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(candidate)) {
-    (TAP_ON_STEP_KEYS.has(key) ? step : selector)[key] = value;
+  const step: Step = { type: "tapOn" };
+  if ("selector" in candidate) {
+    Object.assign(step, candidate);
+  } else {
+    const selector: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(candidate)) {
+      (TAP_ON_STEP_KEYS.has(key) ? step : selector)[key] = value;
+    }
+    if (selector.index != null) selector.index = String(selector.index);
+    if (Object.keys(selector).length > 0) step.selector = selector;
   }
-  if (selector.index != null) selector.index = String(selector.index);
-  if (Object.keys(selector).length > 0) step.selector = selector;
+  // The iOS drivers report a missed optional tap as success, which would stop
+  // the caller at the first entry. Keep only the shorter optional timeout.
+  delete step.optional;
+  step.timeout = step.timeout || 7000;
   return step;
 }
 

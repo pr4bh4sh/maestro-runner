@@ -88,21 +88,26 @@ _TAP_ON_STEP_KEYS = frozenset({
 
 
 def tap_on_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
-    """Build an optional tapOn step from one ``tap_first_match`` entry.
+    """Build a tapOn step from one ``tap_first_match`` entry.
 
-    An entry with a ``selector`` key is sent as is. Otherwise every key that is
+    An entry with a ``selector`` key keeps it as is. Otherwise every key that is
     not a tapOn field, such as ``text`` or ``id``, goes into the selector.
     """
-    step: dict[str, Any] = {"type": "tapOn", "optional": True}
+    step: dict[str, Any] = {"type": "tapOn"}
     if "selector" in candidate:
-        return {**step, **candidate}
-    selector: dict[str, Any] = {}
-    for key, value in candidate.items():
-        (step if key in _TAP_ON_STEP_KEYS else selector)[key] = value
-    if selector.get("index") is not None:
-        selector["index"] = str(selector["index"])
-    if selector:
-        step["selector"] = selector
+        step.update(candidate)
+    else:
+        selector: dict[str, Any] = {}
+        for key, value in candidate.items():
+            (step if key in _TAP_ON_STEP_KEYS else selector)[key] = value
+        if selector.get("index") is not None:
+            selector["index"] = str(selector["index"])
+        if selector:
+            step["selector"] = selector
+    # The iOS drivers report a missed optional tap as success, which would stop
+    # the caller at the first entry. Keep only the shorter optional timeout.
+    step.pop("optional", None)
+    step["timeout"] = step.get("timeout") or 7000
     return step
 
 

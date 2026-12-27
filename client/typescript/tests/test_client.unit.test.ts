@@ -186,14 +186,16 @@ describe("MaestroClient (unit)", () => {
       { text: "OK", childOf: { id: "dialog" }, timeout: 500, label: "ok" },
       { selector: { text: "OK", childOf: { id: "dialog" } }, timeout: 500, label: "ok" },
     ],
-    // Forms that already worked are sent unchanged.
+    // Forms that already worked keep their selector.
     [{ selector: "OK" }, { selector: "OK" }],
     [
       { selector: { text: "OK" }, longPress: true },
       { selector: { text: "OK" }, longPress: true },
     ],
     [{ point: "50%,50%" }, { point: "50%,50%" }],
-  ])("tapFirstMatch sends %j as a selector", async (candidate, expected) => {
+    // iOS drivers report a missed optional tap as success, so it is never sent.
+    [{ selector: "OK", optional: true, timeout: 500 }, { selector: "OK", timeout: 500 }],
+  ])("tapFirstMatch sends the expected JSON for %j", async (candidate, expected) => {
     fetchMock
       .mockResolvedValueOnce(jsonResponse(200, { sessionId: SID }))
       .mockResolvedValueOnce(jsonResponse(200, { success: true }));
@@ -203,7 +205,24 @@ describe("MaestroClient (unit)", () => {
     await client.tapFirstMatch([candidate]);
 
     const body = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
-    expect(body).toEqual({ type: "tapOn", optional: true, ...expected });
+    expect(body).toEqual({ type: "tapOn", timeout: 7000, ...expected });
+  });
+
+  // Reply as the iOS drivers do: a missed tap succeeds only if it is optional.
+  it("tapFirstMatch tries the second entry when the first fails", async () => {
+    const sent: unknown[] = [];
+    fetchMock.mockResolvedValueOnce(jsonResponse(200, { sessionId: SID }));
+    fetchMock.mockImplementation(async (_url, init) => {
+      const step = JSON.parse(init?.body as string);
+      sent.push(step.selector);
+      return jsonResponse(200, { success: step.selector.text === "B" || step.optional === true });
+    });
+
+    const client = new MaestroClient(BASE);
+    await client.createSession({ platformName: "android" });
+    await client.tapFirstMatch([{ text: "A" }, { text: "B" }]);
+
+    expect(sent).toEqual([{ text: "A" }, { text: "B" }]);
   });
 
   it("fetches device info", async () => {
