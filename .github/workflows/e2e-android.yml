@@ -305,7 +305,11 @@ jobs:
           # Error dialogs are hidden, so fail explicitly if an app under test
           # crashed or hung, even when every step passed.
           echo "Crashes and ANRs during the tests:"
-          adb logcat -d -b events | grep -E 'am_(crash|anr)' | tee /tmp/app-errors.txt
+          if ! adb logcat -d -b events > /tmp/events.txt; then
+            echo "::error::Could not read the event log to check for app crashes"
+            FAILED=1
+          fi
+          grep -E 'am_(crash|anr)' /tmp/events.txt | tee /tmp/app-errors.txt
           if grep -qE 'am_(crash|anr) *: \[[0-9]+,[0-9]+,(com\.google\.android\.contacts|com\.android\.settings|dev\.maestro\.animationtest)[,:]' /tmp/app-errors.txt; then
             echo "::error::An app under test crashed or stopped responding"
             FAILED=1
