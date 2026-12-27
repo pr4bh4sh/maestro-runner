@@ -92,3 +92,29 @@ func TestHideKeyboardKeepsStrategyAndOptions(t *testing.T) {
 		}
 	}
 }
+
+// The JSON protocol takes the same options on the same steps.
+func TestUnmarshalStepKeepsCommonOptions(t *testing.T) {
+	for _, stepType := range []StepType{
+		StepBack, StepHideKeyboard, StepAcceptAlert, StepDismissAlert,
+		StepIsKeyboardVisible, StepPasteText, StepClearKeychain,
+	} {
+		step, err := UnmarshalStep([]byte(`{"type":"` + string(stepType) + `","optional":true,"label":"Mine","platform":"iOS"}`))
+		if err != nil {
+			t.Errorf("%s: %v", stepType, err)
+			continue
+		}
+		if !step.IsOptional() || step.Label() != "Mine" || step.PlatformGate() != "ios" || step.Type() != stepType {
+			t.Errorf("%s: optional %v, label %q, platform %q, type %s",
+				stepType, step.IsOptional(), step.Label(), step.PlatformGate(), step.Type())
+		}
+	}
+
+	step, err := UnmarshalStep([]byte(`{"type":"acceptAlert","timeout":20000}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := step.(*AcceptAlertStep).TimeoutMs; got != 20000 {
+		t.Errorf("timeout = %d, want 20000", got)
+	}
+}
