@@ -302,6 +302,10 @@ c.mock_network(
 )
 ```
 
+> The REST server still rejects `run_script`, `eval_script`, `assert_screenshot` and
+> `assert_with_ai` with HTTP 400, so these four methods raise `MaestroError`. The first
+> three work in YAML flows.
+
 Not every server step type has a typed method — but `c.execute_step({"type": "...", ...})`
 forwards any raw step dict to the server, which supports ~90 step types in total.
 

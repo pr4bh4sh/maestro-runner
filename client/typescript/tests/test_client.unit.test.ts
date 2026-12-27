@@ -252,4 +252,126 @@ describe("MaestroClient (unit)", () => {
     expect(body.sleepMs).toBe(500);
     expect(body.threshold).toBe(0.001);
   });
+
+  // Each case sets every parameter, so a dropped or renamed field fails.
+  const label = "l";
+  const common = {
+    optional: true,
+    retryTapIfNoChange: false,
+    waitUntilVisible: true,
+    waitToSettleTimeoutMs: 100,
+    label,
+  };
+  it.each<[string, (c: MaestroClient) => Promise<unknown>, Record<string, unknown>]>([
+    ["doubleTapOn", (c) => c.doubleTapOn({ text: "A", ...common }), { selector: "A", ...common }],
+    [
+      "longPressOn",
+      (c) => c.longPressOn({ id: "a", durationMs: 800, ...common }),
+      { selector: { id: "a" }, duration: 800, ...common },
+    ],
+    [
+      "dragAndDrop",
+      (c) =>
+        c.dragAndDrop({
+          from: { text: "A" },
+          to: new ElementSelector({ text: "B", childOf: { id: "list" } }),
+          holdDuration: 1000,
+          duration: 300,
+          label,
+        }),
+      {
+        from: "A",
+        to: { text: "B", childOf: { id: "list" } },
+        holdDuration: 1000,
+        duration: 300,
+        label,
+      },
+    ],
+    [
+      "assertScreenshot",
+      (c) =>
+        c.assertScreenshot({
+          path: "a.png",
+          cropOn: { id: "a" },
+          thresholdPercentage: 95,
+          optional: true,
+          label,
+        }),
+      { path: "a.png", cropOn: { id: "a" }, thresholdPercentage: 95, optional: true, label },
+    ],
+    ["takeScreenshot", (c) => c.takeScreenshot(), {}],
+    [
+      "takeScreenshot",
+      (c) => c.takeScreenshot({ path: "a.png", cropOn: new ElementSelector({ css: "#a" }), label }),
+      { path: "a.png", cropOn: { css: "#a" }, label },
+    ],
+    ["copyTextFrom", (c) => c.copyTextFrom({ id: "a", label }), { selector: { id: "a" }, label }],
+    ["pasteText", (c) => c.pasteText(label), { label }],
+    ["setClipboard", (c) => c.setClipboard("hi", label), { text: "hi", label }],
+    ["assertWithAI", (c) => c.assertWithAI("ok", label), { assertion: "ok", label }],
+    ["evalScript", (c) => c.evalScript("1", label), { script: "1", label }],
+    [
+      "runScript",
+      (c) => c.runScript({ script: "1", file: "a.js", env: { A: "1" }, label }),
+      { script: "1", file: "a.js", env: { A: "1" }, label },
+    ],
+    [
+      "evalBrowserScript",
+      (c) => c.evalBrowserScript("1", { output: "o", label }),
+      { script: "1", output: "o", label },
+    ],
+    [
+      "setLocation",
+      (c) => c.setLocation("1.5", "-2.5", label),
+      { latitude: "1.5", longitude: "-2.5", label },
+    ],
+    ["setAirplaneMode", (c) => c.setAirplaneMode(false, label), { enabled: false, label }],
+    ["toggleAirplaneMode", (c) => c.toggleAirplaneMode(label), { label }],
+    [
+      "setNetworkConditions",
+      (c) =>
+        c.setNetworkConditions({
+          offline: false,
+          latency: 200,
+          downloadSpeed: 5000,
+          uploadSpeed: 1000,
+          label,
+        }),
+      { offline: false, latency: 200, downloadSpeed: 5000, uploadSpeed: 1000, label },
+    ],
+    ["openNotifications", (c) => c.openNotifications(label), { label }],
+    ["setDarkMode", (c) => c.setDarkMode(true, label), { enabled: true, label }],
+    ["setOrientation", (c) => c.setOrientation("LANDSCAPE", label), { orientation: "LANDSCAPE", label }],
+    ["openBrowser", (c) => c.openBrowser("https://a.test", label), { url: "https://a.test", label }],
+    [
+      "switchTab",
+      (c) => c.switchTab({ tabLabel: "t", index: 0, url: "u", label }),
+      { tabLabel: "t", index: 0, url: "u", label },
+    ],
+    ["closeTab", (c) => c.closeTab(label), { label }],
+    ["getConsoleLogs", (c) => c.getConsoleLogs("logs", label), { output: "logs", label }],
+    ["clearConsoleLogs", (c) => c.clearConsoleLogs(label), { label }],
+    ["assertNoJSErrors", (c) => c.assertNoJSErrors(label), { label }],
+    [
+      "mockNetwork",
+      (c) =>
+        c.mockNetwork({
+          url: "u",
+          method: "GET",
+          response: { status: 200, headers: { A: "1" }, body: "{}" },
+          label,
+        }),
+      { url: "u", method: "GET", response: { status: 200, headers: { A: "1" }, body: "{}" }, label },
+    ],
+  ])("%s sends the expected JSON", async (type, call, expected) => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(200, { sessionId: SID }))
+      .mockResolvedValueOnce(jsonResponse(200, { success: true }));
+
+    const client = new MaestroClient(BASE);
+    await client.createSession({ platformName: "android" });
+    await call(client);
+
+    expect(JSON.parse(fetchMock.mock.calls[1][1]?.body as string)).toEqual({ type, ...expected });
+  });
 });

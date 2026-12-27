@@ -110,5 +110,8 @@ c.run_webview_script("scripts/login.js", env={"USERNAME": "alice"}, output="resu
 | `get_console_logs` / `clear_console_logs` / `assert_no_js_errors` | `getConsoleLogs` / `clearConsoleLogs` / `assertNoJSErrors` |
 | `mock_network` | `mockNetwork` |
 
+The REST server still rejects `runScript`, `evalScript`, `assertScreenshot` and
+`assertWithAI`, so the methods for these four raise `MaestroError`.
+
 Every method maps to a server step type; any step not yet wrapped as a typed method can
 still be sent via `c.execute_step({"type": "...", ...})`.

@@ -132,6 +132,9 @@ npm run test:device:ios
 | `assertNoJSErrors()`  | Assert no console JS errors (`assertNoJSErrors`) |
 | `mockNetwork()`       | Mock a network request (`mockNetwork`) |
 
+The REST server still rejects `runScript`, `evalScript`, `assertScreenshot` and
+`assertWithAI`, so these four methods throw `MaestroError`.
+
 Any step type not listed here can still be sent via `executeStep({ type: "...", ... })` —
 the client forwards the raw step dict straight to the server, which supports ~90 step
 types in total.

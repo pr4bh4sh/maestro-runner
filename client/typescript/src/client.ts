@@ -340,6 +340,192 @@ export class MaestroClient {
     return this.exec(commands.runWebViewScript(file, opts));
   }
 
+  // --- Gestures ---
+
+  async doubleTapOn(opts: {
+    text?: string;
+    id?: string;
+    selector?: ElementSelector;
+    optional?: boolean;
+    retryTapIfNoChange?: boolean;
+    waitUntilVisible?: boolean;
+    waitToSettleTimeoutMs?: number;
+    label?: string;
+  }): Promise<ExecutionResult> {
+    return this.exec(commands.doubleTapOn(opts));
+  }
+
+  async longPressOn(opts: {
+    text?: string;
+    id?: string;
+    selector?: ElementSelector;
+    durationMs?: number;
+    optional?: boolean;
+    retryTapIfNoChange?: boolean;
+    waitUntilVisible?: boolean;
+    waitToSettleTimeoutMs?: number;
+    label?: string;
+  }): Promise<ExecutionResult> {
+    return this.exec(commands.longPressOn(opts));
+  }
+
+  async dragAndDrop(opts: {
+    from: string | { text?: string; id?: string; selector?: ElementSelector };
+    to: string | { text?: string; id?: string; selector?: ElementSelector };
+    holdDuration?: number;
+    duration?: number;
+    label?: string;
+  }): Promise<ExecutionResult> {
+    return this.exec(commands.dragAndDrop(opts));
+  }
+
+  // --- Assertions & media ---
+
+  /** The REST server rejects this step type for now, so the call throws `MaestroError`. */
+  async assertScreenshot(opts: {
+    path?: string;
+    cropOn?: string | { text?: string; id?: string; selector?: ElementSelector };
+    thresholdPercentage?: number;
+    optional?: boolean;
+    label?: string;
+  } = {}): Promise<ExecutionResult> {
+    return this.exec(commands.assertScreenshot(opts));
+  }
+
+  async takeScreenshot(opts: {
+    path?: string;
+    cropOn?: string | { text?: string; id?: string; selector?: ElementSelector };
+    label?: string;
+  } = {}): Promise<ExecutionResult> {
+    return this.exec(commands.takeScreenshot(opts));
+  }
+
+  async copyTextFrom(opts: {
+    text?: string;
+    id?: string;
+    selector?: ElementSelector;
+    label?: string;
+  }): Promise<ExecutionResult> {
+    return this.exec(commands.copyTextFrom(opts));
+  }
+
+  async pasteText(label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.pasteText(label));
+  }
+
+  async setClipboard(text: string, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.setClipboard(text, label));
+  }
+
+  // --- AI & scripting ---
+
+  /** The REST server rejects this step type for now, so the call throws `MaestroError`. */
+  async assertWithAI(assertion: string, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.assertWithAI(assertion, label));
+  }
+
+  /** The REST server rejects this step type for now, so the call throws `MaestroError`. */
+  async evalScript(script: string, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.evalScript(script, label));
+  }
+
+  /** The REST server rejects this step type for now, so the call throws `MaestroError`. */
+  async runScript(opts: {
+    script?: string;
+    file?: string;
+    env?: Record<string, string>;
+    label?: string;
+  } = {}): Promise<ExecutionResult> {
+    return this.exec(commands.runScript(opts));
+  }
+
+  async evalBrowserScript(
+    script: string,
+    opts?: { output?: string; label?: string },
+  ): Promise<ExecutionResult> {
+    return this.exec(commands.evalBrowserScript(script, opts));
+  }
+
+  // --- Device control ---
+
+  async setLocation(
+    latitude: string,
+    longitude: string,
+    label?: string,
+  ): Promise<ExecutionResult> {
+    return this.exec(commands.setLocation(latitude, longitude, label));
+  }
+
+  async setAirplaneMode(enabled: boolean, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.setAirplaneMode(enabled, label));
+  }
+
+  async toggleAirplaneMode(label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.toggleAirplaneMode(label));
+  }
+
+  async setNetworkConditions(opts: {
+    offline?: boolean;
+    latency?: number;
+    downloadSpeed?: number;
+    uploadSpeed?: number;
+    label?: string;
+  } = {}): Promise<ExecutionResult> {
+    return this.exec(commands.setNetworkConditions(opts));
+  }
+
+  async openNotifications(label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.openNotifications(label));
+  }
+
+  async setDarkMode(enabled: boolean, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.setDarkMode(enabled, label));
+  }
+
+  async setOrientation(orientation: string, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.setOrientation(orientation, label));
+  }
+
+  // --- Browser (web platform) ---
+
+  async openBrowser(url?: string, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.openBrowser(url, label));
+  }
+
+  async switchTab(opts: {
+    tabLabel?: string;
+    index?: number;
+    url?: string;
+    label?: string;
+  } = {}): Promise<ExecutionResult> {
+    return this.exec(commands.switchTab(opts));
+  }
+
+  async closeTab(label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.closeTab(label));
+  }
+
+  async getConsoleLogs(output: string, label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.getConsoleLogs(output, label));
+  }
+
+  async clearConsoleLogs(label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.clearConsoleLogs(label));
+  }
+
+  async assertNoJSErrors(label?: string): Promise<ExecutionResult> {
+    return this.exec(commands.assertNoJSErrors(label));
+  }
+
+  async mockNetwork(opts: {
+    url: string;
+    method?: string;
+    response: { status?: number; headers?: Record<string, string>; body?: string };
+    label?: string;
+  }): Promise<ExecutionResult> {
+    return this.exec(commands.mockNetwork(opts));
+  }
+
   // --- Internals ---
 
   private requireSession(): string {

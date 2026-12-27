@@ -445,6 +445,7 @@ class MaestroClient:
         optional: bool = False,
         label: str | None = None,
     ) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.assert_screenshot(
             path=path, crop_on=crop_on, threshold_percentage=threshold_percentage,
             optional=optional, label=label,
@@ -478,9 +479,11 @@ class MaestroClient:
     # --- AI & scripting ---
 
     def assert_with_ai(self, assertion: str, *, label: str | None = None) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.assert_with_ai(assertion, label=label))
 
     def eval_script(self, script: str, *, label: str | None = None) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.eval_script(script, label=label))
 
     def run_script(
@@ -491,6 +494,7 @@ class MaestroClient:
         env: dict[str, str] | None = None,
         label: str | None = None,
     ) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.run_script(script=script, file=file, env=env, label=label))
 
     def eval_browser_script(

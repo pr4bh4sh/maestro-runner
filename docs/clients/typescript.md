@@ -317,6 +317,10 @@ await client.mockNetwork({
 });
 ```
 
+> The REST server still rejects `runScript`, `evalScript`, `assertScreenshot` and
+> `assertWithAI` with HTTP 400, so these four methods throw `MaestroError`. The first
+> three work in YAML flows.
+
 Not every server step type has a typed method — but `executeStep({ type: "...", ... })`
 forwards any raw step dict to the server, which supports ~90 step types in total.
 
