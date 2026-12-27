@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"howett.net/plist"
+
 	"github.com/devicelab-dev/maestro-runner/pkg/simulator"
 )
 
@@ -343,17 +345,18 @@ func startOnce(ctx context.Context, opts SetupOptions, xctestrun, logPath string
 	if err := injectPortIntoXctestrun(simXctestrun, port); err != nil {
 		return nil, nil, fmt.Errorf("inject port: %w", err)
 	}
+	if err := setCaptureSettings(simXctestrun); err != nil {
+		return nil, nil, fmt.Errorf("prepare xctestrun: %w", err)
+	}
 
 	// Pin arch in the destination string. On Xcode 26 + iOS 26 simulators,
 	// xcodebuild's destination resolver returns BOTH arm64 and x86_64
 	// entries for the same UDID and warns "Using the first of multiple
 	// matching destinations". When the resolver picks ambiguously it can
 	// hang for minutes — observed as ~40% startup-fail rate on CI before
-	// this pin (same root cause as the WDA fix in 822a511).
-	destination := fmt.Sprintf(
-		"platform=iOS Simulator,arch=%s,id=%s",
-		simulator.XcodebuildArch(runtime.GOARCH), opts.SimulatorUDID,
-	)
+	// this pin (same root cause as the WDA fix in 822a511). Xcode before 26
+	// rejects arch= here, so the pin is gated on the version.
+	destination := simulatorDestination(opts.SimulatorUDID, runtime.GOARCH, xcodeMajorVersion())
 	cmd := exec.Command("xcodebuild", testWithoutBuildingArgs(simXctestrun, destination, xcodeMajorVersion())...)
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr
@@ -457,6 +460,18 @@ func testWithoutBuildingArgs(xctestrun, destination string, xcodeMajor int) []st
 	return args
 }
 
+// simulatorDestination is the -destination for the runner's simulator. The
+// arch pin is for Xcode 26's resolver, which lists a simulator under both
+// arm64 and x86_64; Xcode before 26 fails on arch= in a simulator destination
+// and has no such ambiguity, so it gets the id alone. An unread version (0)
+// keeps the pin.
+func simulatorDestination(udid, goarch string, xcodeMajor int) string {
+	if xcodeMajor > 0 && xcodeMajor < 26 {
+		return fmt.Sprintf("platform=iOS Simulator,id=%s", udid)
+	}
+	return fmt.Sprintf("platform=iOS Simulator,arch=%s,id=%s", simulator.XcodebuildArch(goarch), udid)
+}
+
 var (
 	xcodeMajorOnce sync.Once
 	xcodeMajor     int
@@ -505,6 +520,55 @@ func injectPortIntoXctestrun(path string, port int) error {
 		return fmt.Errorf("PlistBuddy set: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// captureSettings are written into the xctestrun the runner starts from. The
+// runner is one UI test that never ends on its own, so with Xcode's defaults
+// (a screen recording of the test, attachments kept until the test succeeds)
+// the recording is never cleaned up and piles up as the test's data.
+// Screenshots instead of a recording, and no kept attachments, stop that.
+var captureSettings = map[string]string{
+	"PreferredScreenCaptureFormat": "screenshots",
+	"SystemAttachmentLifetime":     "keepNever",
+	"UserAttachmentLifetime":       "keepNever",
+}
+
+// setCaptureSettings sets captureSettings in every test target of the
+// xctestrun at path.
+func setCaptureSettings(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var doc map[string]interface{}
+	format, err := plist.Unmarshal(raw, &doc)
+	if err != nil {
+		return fmt.Errorf("bad xctestrun: %w", err)
+	}
+	targets := 0
+	configs, _ := doc["TestConfigurations"].([]interface{})
+	for _, c := range configs {
+		config, _ := c.(map[string]interface{})
+		list, _ := config["TestTargets"].([]interface{})
+		for _, t := range list {
+			target, ok := t.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			targets++
+			for key, value := range captureSettings {
+				target[key] = value
+			}
+		}
+	}
+	if targets == 0 {
+		return fmt.Errorf("xctestrun has no test target")
+	}
+	out, err := plist.MarshalIndent(doc, format, "\t")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, out, 0o644)
 }
 
 // resetSimulator shuts down then boots the given simulator. Used between

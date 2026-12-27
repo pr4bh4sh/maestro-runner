@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/flow"
@@ -48,7 +50,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// element the keyboard leaves showing, so only a fully covered element
 	// fails there; every other tap aims at the centre.
 	agentPlaced := (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" &&
-		!step.Selector.HasRelativeSelector() && !d.isBrowserMode()
+		!step.Selector.HasRelativeSelector() && !step.Selector.HasNonZeroIndex() && !d.isBrowserMode()
 	covering := keyboardStillCovering
 	if agentPlaced {
 		covering = keyboardCoversAll
@@ -62,8 +64,11 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// No stale nodes, no performAction, no parent walk-up. Routing id
 	// selectors through this path gives them the same tree-signature
 	// settle that text selectors get (agent's findAndClick → findElement
-	// with settle=true), so id taps don't fire mid-animation.
-	if (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" && !step.Selector.HasRelativeSelector() {
+	// with settle=true), so id taps don't fire mid-animation. The agent taps
+	// its first match, so a non-zero index goes to the page-source lookup
+	// below, which counts matches by position (#260).
+	if (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" &&
+		!step.Selector.HasRelativeSelector() && !step.Selector.HasNonZeroIndex() {
 		// Browser mode: find via CDP and click via CDP
 		if d.isBrowserMode() {
 			return d.tapOnBrowser(step)
@@ -245,7 +250,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 		if bad := d.guardTapInjection(step.Selector.Describe(), info.Bounds, x, y); bad != nil {
 			return bad
 		}
-		if err := d.client.Click(x, y); err != nil {
+		if err := d.clickTarget(x, y, info.Bounds, step.Selector.Describe()); err != nil {
 			return errorResult(err, fmt.Sprintf("Failed to tap at relative point: %v", err))
 		}
 		return successResult(fmt.Sprintf("Tapped at relative point (%d, %d) on element", x, y), info)
@@ -258,10 +263,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 
 	// If duration is set (or longPress: true), hold the press for that long.
 	if step.DurationMs > 0 || step.LongPress {
-		duration := step.DurationMs
-		if duration <= 0 {
-			duration = 1000
-		}
+		duration := core.LongPressMs(step.DurationMs)
 		if err := d.client.LongClick(x, y, duration); err != nil {
 			return errorResult(err, fmt.Sprintf("Failed to press for %dms: %v", duration, err))
 		}
@@ -271,11 +273,71 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// Always use coordinate-based tap (not accessibility performAction).
 	// Coordinate taps simulate real touch events, which work reliably for
 	// repeated taps on the same button and custom click handlers.
-	if err := d.client.Click(x, y); err != nil {
+	if err := d.clickTarget(x, y, info.Bounds, step.Selector.Describe()); err != nil {
 		return errorResult(err, fmt.Sprintf("Failed to tap at coordinates: %v", err))
 	}
 
 	return successResult("Tapped on element", info)
+}
+
+// windowCheckingClicker is a client whose coordinate tap can also report
+// another window over the tap point (maestro.Adapter). Optional, so the
+// DeviceLabClient interface and its fakes stay as they are.
+type windowCheckingClicker interface {
+	ClickChecked(x, y int, target core.Bounds) (coveredBy string, err error)
+}
+
+// windowCheckingToucher adds the same report for a double tap and a long
+// press (maestro.Adapter).
+type windowCheckingToucher interface {
+	DoubleClickChecked(x, y int, target core.Bounds) (coveredBy string, err error)
+	LongClickChecked(x, y, durationMs int, target core.Bounds) (coveredBy string, err error)
+}
+
+// clickTarget taps (x, y) for the element at target and warns when the agent
+// finds another window over the point: Android sends a touch to the topmost
+// window there, so a keyboard, dialog or overlay would take the tap instead
+// of the element. Only a warning: the tap has gone out, and the find-and-click
+// path, which can refuse or move a tap, has its own hit test.
+// MAESTRO_DISABLE_HIT_TEST turns the check off, as it does that one.
+func (d *Driver) clickTarget(x, y int, target core.Bounds, what string) error {
+	c, ok := d.client.(windowCheckingClicker)
+	if !ok || os.Getenv("MAESTRO_DISABLE_HIT_TEST") != "" {
+		return d.client.Click(x, y)
+	}
+	coveredBy, err := c.ClickChecked(x, y, target)
+	warnCovered("tap", what, x, y, coveredBy, err)
+	return err
+}
+
+// doubleClickTarget double-taps (x, y) for the element at target, warning as
+// clickTarget does.
+func (d *Driver) doubleClickTarget(x, y int, target core.Bounds, what string) error {
+	c, ok := d.client.(windowCheckingToucher)
+	if !ok || os.Getenv("MAESTRO_DISABLE_HIT_TEST") != "" {
+		return d.client.DoubleClick(x, y)
+	}
+	coveredBy, err := c.DoubleClickChecked(x, y, target)
+	warnCovered("double tap", what, x, y, coveredBy, err)
+	return err
+}
+
+// longClickTarget long-presses (x, y) for the element at target, warning as
+// clickTarget does.
+func (d *Driver) longClickTarget(x, y, durationMs int, target core.Bounds, what string) error {
+	c, ok := d.client.(windowCheckingToucher)
+	if !ok || os.Getenv("MAESTRO_DISABLE_HIT_TEST") != "" {
+		return d.client.LongClick(x, y, durationMs)
+	}
+	coveredBy, err := c.LongClickChecked(x, y, durationMs, target)
+	warnCovered("long press", what, x, y, coveredBy, err)
+	return err
+}
+
+func warnCovered(gesture, what string, x, y int, coveredBy string, err error) {
+	if err == nil && coveredBy != "" {
+		logger.Warn("[devicelab] %s on %s at (%d,%d): the point is under %s, which may receive the %s instead of the element", gesture, what, x, y, coveredBy, gesture)
+	}
 }
 
 // tapHit handles a find-and-click that found an element for step via s. It
@@ -425,13 +487,25 @@ func boundsTappable(b core.Bounds, screenW, screenH int) bool {
 
 // tapOnBrowser handles tapOn entirely via CDP for Chrome browser mode.
 func (d *Driver) tapOnBrowser(step *flow.TapOnStep) *core.CommandResult {
+	return d.tapOnBrowserWith(step, d.webView.findWebOnce)
+}
+
+// tapOnBrowserWith is tapOnBrowser with the page lookup given.
+func (d *Driver) tapOnBrowserWith(step *flow.TapOnStep, findOnPage func(flow.Selector) (core.Element, error)) *core.CommandResult {
 	timeout := d.calculateTimeout(step.IsOptional(), step.TimeoutMs)
 	deadline := time.Now().Add(timeout)
 
 	var lastErr error
+	var streak pageMissStreak
 	for time.Now().Before(deadline) {
 		d.ensureWebViewConnection()
-		webElem, err := d.webView.findWebOnce(step.Selector)
+		// The browser is gone (back in the app): find there, in the time left.
+		if !d.isBrowserMode() {
+			rest := *step
+			rest.TimeoutMs = msUntil(deadline)
+			return d.tapOn(&rest)
+		}
+		webElem, err := findOnPage(step.Selector)
 		if err == nil {
 			we, ok := webElem.(*WebElement)
 			if !ok {
@@ -443,12 +517,55 @@ func (d *Driver) tapOnBrowser(step *flow.TapOnStep) *core.CommandResult {
 			return successResult("Tapped on element", webElem.Info())
 		}
 		lastErr = err
+		// The page has kept answering that it does not hold it: the
+		// browser's own UI (address bar, tabs, menus). A page that could not
+		// be asked, or one that said so only just now, is waited on.
+		if streak.held(err) {
+			if info, uiErr := d.findBrowserUIOnce(step.Selector); uiErr == nil {
+				return d.tapBrowserUI(step, info)
+			} else if checksBySnapshot(step.Selector) {
+				lastErr = uiErr
+			}
+		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	if lastErr != nil {
 		return errorResult(fmt.Errorf("timeout: %w", lastErr), fmt.Sprintf("Element not found: %v", lastErr))
 	}
 	return errorResult(fmt.Errorf("element not found"), "Element not found")
+}
+
+// tapBrowserUI taps an element of the browser's own UI at its centre, or at
+// the step's point within it.
+func (d *Driver) tapBrowserUI(step *flow.TapOnStep, info *core.ElementInfo) *core.CommandResult {
+	desc := step.Selector.Describe()
+	x, y, err := core.PointInBounds(step.Point, info.Bounds)
+	if err != nil {
+		return errorResult(err, fmt.Sprintf("Invalid point coordinates: %v", err))
+	}
+	if bad := d.guardTapInjection(desc, info.Bounds, x, y); bad != nil {
+		return bad
+	}
+	if step.DurationMs > 0 || step.LongPress {
+		duration := core.LongPressMs(step.DurationMs)
+		if err := d.client.LongClick(x, y, duration); err != nil {
+			return errorResult(err, fmt.Sprintf("Failed to press for %dms: %v", duration, err))
+		}
+		return successResult("Pressed on element (browser UI)", info)
+	}
+	if err := d.clickTarget(x, y, info.Bounds, desc); err != nil {
+		return errorResult(err, fmt.Sprintf("Failed to tap at coordinates: %v", err))
+	}
+	return successResult("Tapped on element (browser UI)", info)
+}
+
+// msUntil is the time left before deadline as a step timeout, at least 1ms so
+// it is not read as "no timeout set".
+func msUntil(deadline time.Time) int {
+	if ms := int(time.Until(deadline) / time.Millisecond); ms > 0 {
+		return ms
+	}
+	return 1
 }
 
 // tapOnPointWithCoords handles point-based tap with either percentage or absolute coordinates.
@@ -521,6 +638,19 @@ func (d *Driver) resolveGesturePoint(sel flow.Selector, optional bool, stepTimeo
 }
 
 func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
+	// A bare point has no element to be relative to: it is a place on the
+	// screen, as it is for tapOn, so it returns before the keyboard check.
+	if step.Selector.IsEmpty() && step.Selector.Point != "" {
+		x, y, _, err := d.resolveGesturePoint(step.Selector, step.IsOptional(), step.TimeoutMs)
+		if err != nil {
+			return errorResult(err, fmt.Sprintf("Invalid point coordinates: %v", err))
+		}
+		if err := d.client.DoubleClick(x, y); err != nil {
+			return errorResult(err, fmt.Sprintf("Failed to double tap at coordinates: %v", err))
+		}
+		return successResult(fmt.Sprintf("Double tapped at (%d, %d)", x, y), nil)
+	}
+
 	wasInput := d.consumeInputFlag()
 
 	if result := d.checkKeyboardBlocking(wasInput, step.Selector); result != nil {
@@ -540,7 +670,7 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 	if bad := d.guardTapInjection(step.Selector.Describe(), info.Bounds, x, y); bad != nil {
 		return bad
 	}
-	if err := d.client.DoubleClick(x, y); err != nil {
+	if err := d.doubleClickTarget(x, y, info.Bounds, step.Selector.Describe()); err != nil {
 		return errorResult(err, fmt.Sprintf("Failed to double tap at coordinates: %v", err))
 	}
 
@@ -548,6 +678,19 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 }
 
 func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
+	// A bare point has no element to be relative to: it is a place on the
+	// screen, as it is for tapOn, so it returns before the keyboard check.
+	if step.Selector.IsEmpty() && step.Selector.Point != "" {
+		x, y, _, err := d.resolveGesturePoint(step.Selector, step.IsOptional(), step.TimeoutMs)
+		if err != nil {
+			return errorResult(err, fmt.Sprintf("Invalid point coordinates: %v", err))
+		}
+		if err := d.client.LongClick(x, y, core.LongPressMs(step.DurationMs)); err != nil {
+			return errorResult(err, fmt.Sprintf("Failed to long press at coordinates: %v", err))
+		}
+		return successResult(fmt.Sprintf("Long pressed at (%d, %d)", x, y), nil)
+	}
+
 	wasInput := d.consumeInputFlag()
 
 	if result := d.checkKeyboardBlocking(wasInput, step.Selector); result != nil {
@@ -560,10 +703,7 @@ func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))
 	}
 
-	duration := step.DurationMs
-	if duration <= 0 {
-		duration = 1000 // default 1 second
-	}
+	duration := core.LongPressMs(step.DurationMs)
 
 	x, y, perr := core.PointInBounds(step.Selector.Point, info.Bounds)
 	if perr != nil {
@@ -572,7 +712,7 @@ func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
 	if bad := d.guardTapInjection(step.Selector.Describe(), info.Bounds, x, y); bad != nil {
 		return bad
 	}
-	if err := d.client.LongClick(x, y, duration); err != nil {
+	if err := d.longClickTarget(x, y, duration, info.Bounds, step.Selector.Describe()); err != nil {
 		return errorResult(err, fmt.Sprintf("Failed to long press at coordinates: %v", err))
 	}
 
@@ -599,10 +739,7 @@ func (d *Driver) tapOnPoint(step *flow.TapOnPointStep) *core.CommandResult {
 	}
 
 	if step.DurationMs > 0 || step.LongPress {
-		duration := step.DurationMs
-		if duration <= 0 {
-			duration = 1000
-		}
+		duration := core.LongPressMs(step.DurationMs)
 		if err := d.client.LongClick(x, y, duration); err != nil {
 			return errorResult(err, fmt.Sprintf("Failed to press at point for %dms: %v", duration, err))
 		}
@@ -637,7 +774,14 @@ func (d *Driver) assertVisible(step *flow.AssertVisibleStep) *core.CommandResult
 		if timeout <= 0 {
 			timeout = 5000
 		}
-		return d.assertVisibleBrowser(step.Selector, timeout)
+		deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
+		if res := d.assertVisibleBrowser(step.Selector, timeout); res != nil {
+			return res
+		}
+		// The browser is gone (back in the app): look there, in the time left.
+		rest := *step
+		rest.TimeoutMs = msUntil(deadline)
+		step = &rest
 	}
 
 	// A count assertion needs every match, not the first one — route to the
@@ -790,28 +934,90 @@ func (d *Driver) assertVisibleBrowser(sel flow.Selector, timeoutMs int) *core.Co
 	selectorType, selectorValue := browserSelectorTypeValue(sel)
 	desc := sel.DescribeQuoted()
 
+	if d.pageWait != nil {
+		return d.waitVisibleInBrowser(sel, timeoutMs, func(waitMs int) (bool, error) {
+			return d.pageWait("waitForVisible", sel, waitMs)
+		})
+	}
 	page := d.webView.rodPage()
 	if page == nil {
 		return errorResult(fmt.Errorf("no CDP connection"), fmt.Sprintf("Element %s not visible: no CDP", desc))
 	}
-
-	result, err := page.Timeout(time.Duration(timeoutMs+1000) * time.Millisecond).Evaluate(
-		rod.Eval(`(type, value, timeout) => window.__maestro.waitForVisible(type, value, timeout)`,
-			selectorType, selectorValue, timeoutMs).ByPromise(),
-	)
-	if err != nil {
-		return errorResult(err, fmt.Sprintf("Element %s not visible: %v", desc, err))
+	onPage := func(waitMs int) (bool, error) {
+		result, err := page.Timeout(time.Duration(waitMs+1000) * time.Millisecond).Evaluate(
+			rod.Eval(`async (type, value, timeout) => (await window.__maestro.waitForVisible(type, value, timeout)) || (`+pageReadyJS+` ? false : null)`,
+				selectorType, selectorValue, waitMs).ByPromise(),
+		)
+		if err != nil {
+			return false, err
+		}
+		if result.Value.Nil() {
+			return false, errPageNotReady
+		}
+		return result.Value.Bool(), nil
 	}
+	return d.waitVisibleInBrowser(sel, timeoutMs, onPage)
+}
 
-	if result.Value.Bool() {
-		return successResult(fmt.Sprintf("Element %s is visible", desc), nil)
+// waitVisibleInBrowser passes once onPage sees sel on the page or, after the
+// page has kept answering for browserUIAfterMiss that it does not hold sel,
+// the screen shows it in the browser's own UI (Chrome's address bar). A page
+// that could not be asked (loading) is waited on and the screen is not read.
+// A text or id waits on the page in slices and reads the screen between
+// them; other selectors are the page's alone.
+func (d *Driver) waitVisibleInBrowser(sel flow.Selector, timeoutMs int, onPage func(waitMs int) (bool, error)) *core.CommandResult {
+	desc := sel.DescribeQuoted()
+	if !checksBySnapshot(sel) {
+		seen, err := onPage(timeoutMs)
+		if d.leftBrowser(err) {
+			return nil
+		}
+		if err != nil {
+			return errorResult(err, fmt.Sprintf("Element %s not visible: %v", desc, err))
+		}
+		if seen {
+			return successResult(fmt.Sprintf("Element %s is visible", desc), nil)
+		}
+	} else {
+		deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+		var streak pageMissStreak
+		for {
+			seen, err := onPage(min(browserUISliceMs, msUntil(deadline)))
+			if seen {
+				return successResult(fmt.Sprintf("Element %s is visible", desc), nil)
+			}
+			if d.leftBrowser(err) {
+				return nil
+			}
+			// Only a page that has kept answering "not here" lets the screen
+			// answer.
+			pageErr := err
+			if pageErr == nil {
+				pageErr = errNotOnPage
+			}
+			if streak.held(pageErr) {
+				if info, uiErr := d.findBrowserUIOnce(sel); uiErr == nil {
+					return successResult(fmt.Sprintf("Element %s is visible (browser UI)", desc), info)
+				}
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			if err != nil {
+				// The page did not answer (navigating): do not spin on it.
+				time.Sleep(snapshotPollGap)
+			}
+		}
 	}
-
 	return errorResult(
 		fmt.Errorf("element not visible within %dms", timeoutMs),
 		fmt.Sprintf("Element %s not visible within %dms", desc, timeoutMs),
 	)
 }
+
+// browserUISliceMs is how long a browser-mode visibility check waits on the
+// page before it reads the screen for the browser's own UI.
+const browserUISliceMs = 300
 
 func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.CommandResult {
 	timeout := step.TimeoutMs
@@ -820,11 +1026,14 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 	}
 
 	// Browser mode: use JS RAF-based polling (60fps in-browser, single CDP call).
+	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 	if d.isBrowserMode() && d.webView != nil && d.webView.isConnected() {
-		return d.assertNotVisibleBrowser(step.Selector, timeout)
+		if res := d.assertNotVisibleBrowser(step.Selector, timeout); res != nil {
+			return res
+		}
+		// The browser is gone (back in the app): look there, in the time left.
 	}
 
-	deadline := time.Now().Add(time.Duration(timeout) * time.Millisecond)
 	pollInterval := 500 * time.Millisecond
 	bySnapshot := checksBySnapshot(step.Selector)
 	if bySnapshot {
@@ -856,27 +1065,89 @@ func (d *Driver) assertNotVisible(step *flow.AssertNotVisibleStep) *core.Command
 // element disappearing, with a single CDP roundtrip.
 func (d *Driver) assertNotVisibleBrowser(sel flow.Selector, timeoutMs int) *core.CommandResult {
 	selectorType, selectorValue := browserSelectorTypeValue(sel)
+
+	ask := d.pageWait
+	if ask == nil {
+		page := d.webView.rodPage()
+		if page == nil {
+			// Fallback to native polling
+			return nil
+		}
+		ask = func(_ string, _ flow.Selector, waitMs int) (bool, error) {
+			result, err := page.Timeout(time.Duration(waitMs+1000) * time.Millisecond).Evaluate(
+				rod.Eval(`(type, value, timeout) => window.__maestro.waitForNotVisible(type, value, timeout)`,
+					selectorType, selectorValue, waitMs).ByPromise(),
+			)
+			if err != nil {
+				return false, err
+			}
+			return result.Value.Bool(), nil
+		}
+	}
+	goneFromPage := func(waitMs int) (gone, left bool) {
+		gone, err := ask("waitForNotVisible", sel, waitMs)
+		if err != nil {
+			// The browser was left: the element may well be on the app's
+			// screen. Otherwise a failed evaluation (the page navigated)
+			// means the element is gone.
+			if d.browserGone() {
+				return false, true
+			}
+			return true, false
+		}
+		return gone, false
+	}
+	return d.waitGoneInBrowser(sel, timeoutMs, goneFromPage)
+}
+
+// browserGone looks again at what is in front and reports whether the driver
+// has left browser mode.
+func (d *Driver) browserGone() bool {
+	d.ensureWebViewConnection()
+	return !d.isBrowserMode()
+}
+
+// leftBrowser reports whether a page wait failed (pageErr) because the browser
+// is no longer there: the flow went back to the app and the page's connection
+// is closed. A page that is only still loading has not been left.
+func (d *Driver) leftBrowser(pageErr error) bool {
+	return pageErr != nil && !errors.Is(pageErr, errPageNotReady) && d.browserGone()
+}
+
+// waitGoneInBrowser passes once sel is gone from the page and, for a text or
+// id, from the browser's own UI too (Chrome's address bar). A screen that
+// could not be read does not count as gone. It returns nil when goneFromPage
+// reports the browser was left, for the caller to look in the app instead.
+func (d *Driver) waitGoneInBrowser(sel flow.Selector, timeoutMs int, goneFromPage func(waitMs int) (gone, left bool)) *core.CommandResult {
 	desc := sel.DescribeQuoted()
-
-	page := d.webView.rodPage()
-	if page == nil {
-		// Fallback to native polling
-		return nil
+	if !checksBySnapshot(sel) {
+		gone, left := goneFromPage(timeoutMs)
+		if left {
+			return nil
+		}
+		if gone {
+			return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
+		}
+	} else {
+		deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+		for {
+			gone, left := goneFromPage(min(browserUISliceMs, msUntil(deadline)))
+			if left {
+				return nil
+			}
+			if gone {
+				if _, uiErr := d.findBrowserUIOnce(sel); errors.Is(uiErr, errNotInBrowserUI) {
+					return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
+				}
+				if time.Now().Before(deadline) {
+					time.Sleep(snapshotPollGap)
+				}
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+		}
 	}
-
-	result, err := page.Timeout(time.Duration(timeoutMs+1000) * time.Millisecond).Evaluate(
-		rod.Eval(`(type, value, timeout) => window.__maestro.waitForNotVisible(type, value, timeout)`,
-			selectorType, selectorValue, timeoutMs).ByPromise(),
-	)
-	if err != nil {
-		// JS evaluation failed (e.g. page navigated) — element is gone
-		return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
-	}
-
-	if result.Value.Bool() {
-		return successResult(fmt.Sprintf("Element %s is not visible", desc), nil)
-	}
-
 	return errorResult(
 		fmt.Errorf("element is still visible after %dms", timeoutMs),
 		fmt.Sprintf("Element %s is still visible", desc),
@@ -971,18 +1242,43 @@ func (d *Driver) waitForTypingTarget() core.Element {
 	return d.waitForFocused(focusWaitForTyping)
 }
 
-// waitForFocusOn waits for a focused field that lies on the tapped bounds.
+// waitForFocusOn waits for a focused field that lies on the tapped bounds, or
+// on the tapped element where it is now: the keyboard coming up pushes a form
+// up, the field that took focus is then no longer where it was tapped, and the
+// whole wait was spent on every first field of a form.
 func (d *Driver) waitForFocusOn(tapped core.Bounds, wait time.Duration) core.Element {
 	deadline := time.Now().Add(wait)
 	for {
-		if focused, err := d.findFocused(); err == nil && focused != nil && focusIsOn(focused.Info(), tapped) {
-			return focused
+		if focused, err := d.findFocused(); err == nil && focused != nil {
+			if focusIsOn(focused.Info(), tapped) {
+				return focused
+			}
+			if now, moved := d.tappedBoundsNow(tapped); moved && focusIsOn(focused.Info(), now) {
+				logger.Debug("[devicelab] inputText: the tapped field moved from y=%d to y=%d and has focus", tapped.Y, now.Y)
+				return focused
+			}
 		}
 		if !time.Now().Before(deadline) {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// tappedBoundsNow reads the screen for the element the last tap aimed at, by
+// the tap's own selector, and reports its bounds when they differ from the
+// ones it was tapped at. A field that kept focus because the tap did nothing
+// (#189) is not the element the selector finds, wherever that element is now.
+func (d *Driver) tappedBoundsNow(tapped core.Bounds) (core.Bounds, bool) {
+	sel := d.lastTappedSel
+	if sel == nil || sel.HasRelativeSelector() || sel.CSS != "" {
+		return core.Bounds{}, false
+	}
+	info, err := d.findElementByPageSourceOnceInternal(*sel)
+	if err != nil || info.Bounds == tapped || core.ZeroArea(info.Bounds) {
+		return core.Bounds{}, false
+	}
+	return info.Bounds, true
 }
 
 // focusIsOn reports whether a focused field is the tapped element or lies
@@ -1040,7 +1336,7 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 		invalidateText(target)
 		// Per-character key events are the path that loses characters when the
 		// app janks — the reason this verification exists at all.
-		note := core.ConfirmTypedText(target, text, before, logger.Warn)
+		note := core.ConfirmTypedText(target, text, before, step.Retypes(), logger.Warn)
 		return successResult(fmt.Sprintf("Entered text (keyPress): %s%s%s", text, unicodeWarning, note), nil)
 	}
 
@@ -1131,6 +1427,23 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 					invalidateText(focused)
 					typedInto, beforeText = focused, before
 				}
+			} else if typesPerKey(text) {
+				// Maestro types every character as its own key event. Apps
+				// that react per keystroke — a one-time-code box that moves to
+				// the next box, an input mask, search as you type — see one
+				// change when the field is set in one call, so short text is
+				// typed key by key here too. Long text is still set: per-key
+				// typing is slow, and such fields hold short values.
+				if err := d.sendKeys(text); err == nil {
+					typed = true
+					invalidateText(focused)
+					if d.focusStayedOn(focused) {
+						typedInto, beforeText = focused, before
+					}
+					// Otherwise the app moved focus while the text went in (a
+					// code box advancing), so the first field holds only part
+					// of it by design; retyping it there would undo that.
+				}
 			} else if err := focused.Input(text); err == nil {
 				typed = true
 				typedInto, beforeText = focused, before
@@ -1149,7 +1462,7 @@ func (d *Driver) inputText(step *flow.InputTextStep) *core.CommandResult {
 		}
 	}
 
-	note := core.ConfirmTypedText(typedInto, text, beforeText, logger.Warn)
+	note := core.ConfirmTypedText(typedInto, text, beforeText, step.Retypes(), logger.Warn)
 	return successResult(fmt.Sprintf("Entered text: %s%s%s", text, unicodeWarning, note), nil)
 }
 
@@ -1182,6 +1495,35 @@ func fieldHoldsText(field core.Element, value string) bool {
 	return known && !showing
 }
 
+// perKeyMaxChars is the longest text an empty field is typed into key by key.
+// One-time codes, PINs and masked dates fit; longer text is set in one call,
+// since each key waits for the app (about 90 ms on a React Native field).
+const perKeyMaxChars = 8
+
+// typesPerKey reports whether text for an empty field goes in as key events.
+// Characters outside ASCII are set instead: key events cannot type them all.
+func typesPerKey(text string) bool {
+	return utf8.RuneCountInString(text) <= perKeyMaxChars && !core.HasNonASCII(text)
+}
+
+// focusStayedOn reports whether field still has focus after typing. A field
+// whose bounds are unknown counts as kept: there is nothing to compare.
+func (d *Driver) focusStayedOn(field core.Element) bool {
+	info := field.Info()
+	if info == nil {
+		return true
+	}
+	now, err := d.findFocused()
+	if err != nil || now == nil {
+		return true
+	}
+	nb, fb := now.Info(), info.Bounds
+	if nb == nil || fb.Width <= 0 || fb.Height <= 0 {
+		return true
+	}
+	return nb.Bounds == fb
+}
+
 // focusedFieldBefore resolves the element that key events will reach and reads
 // it, so the value can be compared once typing is done.
 func (d *Driver) focusedFieldBefore() (core.TextField, string) {
@@ -1206,6 +1548,12 @@ func (d *Driver) inputTextBrowser(step *flow.InputTextStep, text, unicodeWarning
 		var err error
 		for time.Now().Before(deadline) {
 			d.ensureWebViewConnection()
+			// The browser is gone (back in the app): type there, in the time left.
+			if !d.isBrowserMode() {
+				rest := *step
+				rest.TimeoutMs = msUntil(deadline)
+				return d.inputText(&rest)
+			}
 			if d.webView.isConnected() {
 				webElem, err = d.webView.findWebOnce(step.Selector)
 				if err == nil {
@@ -1232,6 +1580,9 @@ func (d *Driver) inputTextBrowser(step *flow.InputTextStep, text, unicodeWarning
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			d.ensureWebViewConnection()
+			if !d.isBrowserMode() {
+				return d.inputText(step)
+			}
 			if d.webView.isConnected() {
 				break
 			}
@@ -1256,7 +1607,9 @@ func (d *Driver) eraseText(step *flow.EraseTextStep) *core.CommandResult {
 
 	// Browser mode: use CDP keyboard for backspace
 	if d.isBrowserMode() {
-		return d.eraseTextBrowser(chars)
+		if res := d.eraseTextBrowser(chars); res != nil {
+			return res
+		}
 	}
 
 	// Try using Element interface (supports both web and native)
@@ -1297,13 +1650,17 @@ func (d *Driver) eraseText(step *flow.EraseTextStep) *core.CommandResult {
 	return successResult(fmt.Sprintf("Erased %d characters", chars), nil)
 }
 
-// eraseTextBrowser handles eraseText via CDP keyboard backspace presses.
+// eraseTextBrowser handles eraseText via CDP keyboard backspace presses. nil
+// when the browser is gone while waiting for it: the caller erases in the app.
 func (d *Driver) eraseTextBrowser(chars int) *core.CommandResult {
 	// Wait for CDP connection if not yet established
 	if !d.webView.isConnected() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			d.ensureWebViewConnection()
+			if !d.isBrowserMode() {
+				return nil
+			}
 			if d.webView.isConnected() {
 				break
 			}
@@ -1497,23 +1854,21 @@ func (d *Driver) scrollContainerOf(b core.Bounds) (core.Bounds, bool) {
 const scrollEdgeTolerancePx = 2
 
 func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.CommandResult {
-	// `from:` confines the scroll to a container. Only the UIAutomator2 driver
-	// implements it so far; refusing here is better than silently scrolling the
-	// whole screen and leaving the flow author to wonder why.
-	if !step.From.IsEmpty() {
-		return errorResult(fmt.Errorf("unsupported option"), "scrollUntilVisible `from:` is not supported on this driver yet — it currently works on the uiautomator2 driver")
-	}
-
 	direction := strings.ToLower(step.Direction)
 	if direction == "" {
 		direction = "down"
 	}
 
-	maxScrolls := 20
+	maxScrolls := core.ScrollUntilVisibleDefaultMaxScrolls
 	if step.MaxScrolls > 0 {
 		maxScrolls = step.MaxScrolls
+	} else if core.ScrollLooksUntilTimeout(step) {
+		// The step's own timeout is its budget, as in Maestro and on the iOS
+		// drivers: the default count, which could end the step before that
+		// timeout, does not apply.
+		maxScrolls = math.MaxInt
 	}
-	timeout := 30 * time.Second
+	timeout := core.ScrollUntilVisibleDefaultTimeout
 	if step.TimeoutMs > 0 {
 		timeout = time.Duration(step.TimeoutMs) * time.Millisecond
 	}
@@ -1532,6 +1887,20 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	width, height, err := d.tappableScreenSize()
 	if err != nil {
 		return errorResult(err, "Failed to get screen size")
+	}
+
+	// `from:` confines the gesture to one container. Resolved once, before the
+	// loop: re-finding it on every iteration would cost a lookup per scroll,
+	// and a container that moves while its own content scrolls is not a case
+	// worth paying for.
+	var container *core.Bounds
+	if !step.From.IsEmpty() {
+		_, info, findErr := d.findElement(step.From, false, step.TimeoutMs)
+		if findErr != nil || info == nil {
+			return errorResult(findErr, fmt.Sprintf("Scroll container not found: %s", step.From.Describe()))
+		}
+		bounds := info.Bounds
+		container = &bounds
 	}
 
 	// Height of a flush candidate awaiting confirmation, or -1 for none.
@@ -1555,6 +1924,11 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	for i := 0; i < maxScrolls && time.Now().Before(deadline); i++ {
 		wasHanging := hanging
 		hanging = nil
+		// A cancelled run stops here: with a timeout of its own the step
+		// would otherwise swipe on a still screen until that timeout.
+		if err := d.parentContext().Err(); err != nil {
+			return errorResult(fmt.Errorf("scroll cancelled: %w", err), "")
+		}
 		_, info, err := d.findElement(step.Element, true, 1000)
 		if err == nil && info != nil {
 			if decided, done := centering.Check(step.CenterElement, info.Bounds, direction, width, height); decided {
@@ -1613,11 +1987,21 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 			if hanging != nil {
 				return successResult(fmt.Sprintf("Element visible after %d scrolls (end of content, partly past its scroll container)", i), hanging)
 			}
-			return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found: scrolling %s made no progress after %d scrolls (end of content?)", direction, i))
+			// A step with its own timeout looks until it passes, as in Maestro:
+			// a list still filling reads as stuck too.
+			if !core.ScrollLooksUntilTimeout(step) {
+				return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found: scrolling %s made no progress after %d scrolls (end of content?)", direction, i))
+			}
 		}
 
-		if err := d.performScroll(direction, width, height, step.Engine, 0.3, scrollMs); err != nil {
-			return errorResult(err, fmt.Sprintf("Failed to scroll: %v", err))
+		scrollErr := error(nil)
+		if container != nil {
+			scrollErr = d.performScrollInRect(direction, *container, step.Engine, 0.3, scrollMs)
+		} else {
+			scrollErr = d.performScroll(direction, width, height, step.Engine, 0.3, scrollMs)
+		}
+		if scrollErr != nil {
+			return errorResult(scrollErr, fmt.Sprintf("Failed to scroll: %v", scrollErr))
 		}
 
 		time.Sleep(300 * time.Millisecond)
@@ -1628,6 +2012,11 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	}
 	if hanging != nil {
 		return successResult("Element visible (scrolls ran out, partly past its scroll container)", hanging)
+	}
+	// A step with its own timeout that ran out of it fails in Maestro's
+	// words; one without keeps its message, however its loop ended.
+	if core.ScrollLooksUntilTimeout(step) && !time.Now().Before(deadline) {
+		return errorResult(fmt.Errorf("element not found"), core.ScrollTimeoutMessage(step.Element.Describe(), direction, timeout))
 	}
 	return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found after %d scrolls", maxScrolls))
 }
@@ -1663,36 +2052,63 @@ func (d *Driver) performScroll(direction string, width, height int, engine strin
 	return d.client.ScrollInArea(area, direction, percent, durationMs)
 }
 
+// performScrollInRect scrolls inside one container rather than the screen. The
+// inset keeps the gesture off the container's own edges, where a swipe is as
+// likely to be read by the parent list as by the container itself.
+func (d *Driver) performScrollInRect(direction string, bounds core.Bounds, engine string, percent float64, durationMs int) error {
+	inset := bounds.Height / 8
+	x, y := bounds.X, bounds.Y+inset
+	w, h := bounds.Width, bounds.Height-2*inset
+	if h <= 0 {
+		x, y, w, h = bounds.X, bounds.Y, bounds.Width, bounds.Height
+	}
+
+	useAgent := strings.EqualFold(engine, "agent")
+	if !useAgent && d.device != nil {
+		return d.scrollByAdbInRect(direction, x, y, w, h, percent, durationMs)
+	}
+	return d.client.ScrollInArea(uiautomator2.NewRect(x, y, w, h), direction, percent, durationMs)
+}
+
 // scrollByAdb issues `adb shell input swipe` over the local shell executor.
 // percent is the swipe distance as a fraction of the screen dimension along
 // the scroll axis. Direction uses Maestro scroll semantics (what becomes
 // visible — "down" reveals content below by swiping the finger UP).
 func (d *Driver) scrollByAdb(direction string, screenWidth, screenHeight int, percent float64, durationMs int) error {
-	centerX := screenWidth / 2
-	centerY := screenHeight / 2
-	halfV := int(float64(screenHeight) * percent / 2)
-	halfH := int(float64(screenWidth) * percent / 2)
-	var fromX, fromY, toX, toY int
-	switch direction {
-	case "up":
-		fromX, fromY = centerX, centerY-halfV
-		toX, toY = centerX, centerY+halfV
-	case "down":
-		fromX, fromY = centerX, centerY+halfV
-		toX, toY = centerX, centerY-halfV
-	case "left":
-		fromX, fromY = centerX-halfH, centerY
-		toX, toY = centerX+halfH, centerY
-	case "right":
-		fromX, fromY = centerX+halfH, centerY
-		toX, toY = centerX-halfH, centerY
-	default:
-		fromX, fromY = centerX, centerY+halfV
-		toX, toY = centerX, centerY-halfV
-	}
+	return d.scrollByAdbInRect(direction, 0, 0, screenWidth, screenHeight, percent, durationMs)
+}
+
+// scrollByAdbInRect is scrollByAdb over an arbitrary rectangle, so a scroll can
+// be confined to one container rather than the whole screen. The gesture is
+// centred in the rectangle and spans `percent` of its height or width.
+func (d *Driver) scrollByAdbInRect(direction string, rectX, rectY, rectW, rectH int, percent float64, durationMs int) error {
+	fromX, fromY, toX, toY := scrollPointsInRect(direction, rectX, rectY, rectW, rectH, percent)
 	cmd := fmt.Sprintf("input swipe %d %d %d %d %d", fromX, fromY, toX, toY, durationMs)
 	_, err := d.device.Shell(cmd)
 	return err
+}
+
+// scrollPointsInRect returns the swipe endpoints for a scroll centred in a
+// rectangle and spanning `percent` of it along the scroll axis. Pure, so the
+// geometry can be checked without a device.
+//
+// Direction follows Maestro semantics — it names what becomes visible, so
+// "down" reveals content below by dragging the finger up the screen.
+func scrollPointsInRect(direction string, rectX, rectY, rectW, rectH int, percent float64) (fromX, fromY, toX, toY int) {
+	centerX := rectX + rectW/2
+	centerY := rectY + rectH/2
+	halfV := int(float64(rectH) * percent / 2)
+	halfH := int(float64(rectW) * percent / 2)
+	switch direction {
+	case "up":
+		return centerX, centerY - halfV, centerX, centerY + halfV
+	case "left":
+		return centerX - halfH, centerY, centerX + halfH, centerY
+	case "right":
+		return centerX + halfH, centerY, centerX - halfH, centerY
+	default: // "down" and anything unrecognised
+		return centerX, centerY + halfV, centerX, centerY - halfV
+	}
 }
 
 // scrollDurationMs is the swipe duration (in ms) passed to the DeviceLab
@@ -1975,11 +2391,50 @@ const (
 	pageSettleQuietMs       = 500
 )
 
-// settle waits for the screen to stop changing after a tap, for at most
-// maxMs; it is off when waitForIdleTimeout is 0.
+// settle waits for the screen to stop changing after a tap or swipe, for at
+// most maxMs; it is off when waitForIdleTimeout is 0.
+//
+// A screen that never stops changing (a spinner, a looping Lottie view) would
+// cost every step the full maxMs. Once a settle has run out on a screen, the
+// next settle on that same screen waits at most stuckSettleCap instead. The
+// screen is the agent's content hash (text and content-desc, not bounds), so an
+// animation alone keeps it, and new text or a new screen resets the full cap.
+// The hash is read only while a screen is on record, so a run whose settles
+// all finish pays nothing for this.
 func (d *Driver) settle(maxMs int, what string) {
-	d.settleFor(maxMs, settleQuietMs, what)
+	if !d.settlingOn() {
+		return
+	}
+	limit := maxMs
+	if d.stuckScreenKnown {
+		if h, err := d.client.TreeHash(); err == nil && h != 0 && h == d.stuckScreen {
+			if capMs := int(stuckSettleCap.Milliseconds()); capMs < limit {
+				limit = capMs
+			}
+		} else {
+			d.stuckScreenKnown = false
+		}
+	}
+	if !d.settleFor(limit, settleQuietMs, what) {
+		d.stuckScreenKnown = false
+		return
+	}
+	// Ran out: remember the screen it ran out on, read now, after the wait,
+	// so a change that landed during it counts.
+	if h, err := d.client.TreeHash(); err == nil && h != 0 {
+		if !d.stuckScreenKnown {
+			logger.Debug("[devicelab] settle after %s: screen still changing after %dms; next settle here waits at most %v", what, limit, stuckSettleCap)
+		}
+		d.stuckScreen, d.stuckScreenKnown = h, true
+	} else {
+		d.stuckScreenKnown = false
+	}
 }
+
+// stuckSettleCap bounds a settle on a screen where the last settle ran out.
+// MAESTRO_DEVICELAB_STUCK_SETTLE_MS overrides it; a value at or above the
+// full cap (2000) turns the shortening off.
+var stuckSettleCap = durationFromEnvMs("MAESTRO_DEVICELAB_STUCK_SETTLE_MS", 500*time.Millisecond)
 
 // settlePage is settle for a page load (openLink, Enter): the screen must
 // stay still for the longer pageSettleQuietMs.
@@ -2011,9 +2466,28 @@ func (d *Driver) waitForTapChange(before uint64) {
 		if h, err := d.client.TreeHash(); err != nil || h != before {
 			return
 		}
+		if d.tappedFieldHasFocus() {
+			logger.Debug("[devicelab] tap: the tapped field has focus after %v", time.Since(start).Round(time.Millisecond))
+			return
+		}
 		time.Sleep(tapChangePoll)
 	}
 	logger.Debug("[devicelab] tap: screen unchanged after %v", time.Since(start).Round(time.Millisecond))
+}
+
+// tappedFieldHasFocus reports whether the element just tapped is the focused
+// field: the tap has then done all a tap on a field does, and a tree in which
+// only the focus moved reads the same as before, so the full tapChangeWait
+// went on every field tapped while the keyboard was already up. Only a field
+// with the very bounds that were tapped counts: a button inside a focused
+// field (a clear icon) still waits for its change.
+func (d *Driver) tappedFieldHasFocus() bool {
+	tapped := d.lastTapped
+	if tapped == nil || core.ZeroArea(tapped.Bounds) || (d.webView != nil && d.webView.isConnected()) {
+		return false
+	}
+	focused, err := d.findFocused()
+	return err == nil && focused != nil && focused.Info().Bounds == tapped.Bounds
 }
 
 func durationFromEnvMs(name string, def time.Duration) time.Duration {
@@ -2025,15 +2499,21 @@ func durationFromEnvMs(name string, def time.Duration) time.Duration {
 	return def
 }
 
-func (d *Driver) settleFor(maxMs, quietMs int, what string) {
+// settleFor reports whether the wait ran out with the screen still changing;
+// false when it settled, when the agent could not say, or when settling is off.
+func (d *Driver) settleFor(maxMs, quietMs int, what string) (ranOut bool) {
 	if !d.settlingOn() {
-		return
+		return false
 	}
-	if settled, err := d.client.WaitForSettle(maxMs, quietMs); err != nil {
+	settled, err := d.client.WaitForSettle(maxMs, quietMs)
+	if err != nil {
 		logger.Debug("[devicelab] settle after %s: %v", what, err)
-	} else if !settled {
+		return false
+	}
+	if !settled {
 		logger.Debug("[devicelab] settle after %s: still changing after %dms", what, maxMs)
 	}
+	return !settled
 }
 
 func (d *Driver) back(_ *flow.BackStep) *core.CommandResult {
@@ -2097,9 +2577,14 @@ func (d *Driver) launchApp(step *flow.LaunchAppStep) *core.CommandResult {
 	// reported as this flow's.
 	d.clearExitHistory(appID)
 
+	// Where a launch's time goes, in the DEBUG log.
+	phase := newPhaseTimer()
+	defer func() { logger.Debug("[devicelab] launchApp %s: %s", appID, phase.String()) }()
+
 	// 1. Clear state or force-stop via RPC (no USB round-trips)
 	if step.ClearState {
 		d.stopBeforeClear(appID)
+		phase.mark("stop before clear")
 		if err := d.client.ClearAppData(appID); err != nil {
 			// RPC failed — fall back to shell
 			logger.Warn("launchApp: RPC clearAppData failed for %s: %v — falling back to shell", appID, err)
@@ -2107,7 +2592,9 @@ func (d *Driver) launchApp(step *flow.LaunchAppStep) *core.CommandResult {
 				return errorResult(shellErr, fmt.Sprintf("launchApp: failed to clear app state for '%s' — is the app installed?", appID))
 			}
 		}
+		phase.mark("clear data")
 		d.waitForTaskRemoved(appID)
+		phase.mark("wait for task removed")
 	} else if step.StopApp == nil || *step.StopApp {
 		if err := d.client.ForceStop(appID); err != nil {
 			logger.Warn("launchApp: RPC forceStop failed for %s: %v — falling back to shell", appID, err)
@@ -2115,6 +2602,10 @@ func (d *Driver) launchApp(step *flow.LaunchAppStep) *core.CommandResult {
 				logger.Warn("failed to force-stop app %s: %v", appID, shellErr)
 			}
 		}
+	}
+
+	if !step.ClearState {
+		phase.mark("stop")
 	}
 
 	// 2. Permissions via RPC
@@ -2140,6 +2631,8 @@ func (d *Driver) launchApp(step *flow.LaunchAppStep) *core.CommandResult {
 		}
 	}
 
+	phase.mark("permissions")
+
 	// 3. Launch via RPC
 	var arguments map[string]interface{}
 	if len(step.Arguments) > 0 {
@@ -2148,11 +2641,31 @@ func (d *Driver) launchApp(step *flow.LaunchAppStep) *core.CommandResult {
 	if err := d.client.LaunchApp(appID, arguments); err != nil {
 		// RPC launch failed — fall back to shell
 		logger.Warn("launchApp: RPC launch failed for %s: %v — falling back to shell", appID, err)
-		return d.launchAppViaShell(appID, arguments)
+		res := d.launchAppViaShell(appID, arguments)
+		phase.mark("launch (shell)")
+		return res
 	}
+	phase.mark("launch")
 
 	return successResult(fmt.Sprintf("Launched app: %s", appID), nil)
 }
+
+// phaseTimer records how long each part of a step took.
+type phaseTimer struct {
+	last  time.Time
+	parts []string
+}
+
+func newPhaseTimer() *phaseTimer { return &phaseTimer{last: time.Now()} }
+
+// mark closes the part that ran since the last mark.
+func (p *phaseTimer) mark(name string) {
+	now := time.Now()
+	p.parts = append(p.parts, fmt.Sprintf("%s %v", name, now.Sub(p.last).Round(time.Millisecond)))
+	p.last = now
+}
+
+func (p *phaseTimer) String() string { return strings.Join(p.parts, ", ") }
 
 // declaredOf keeps the permissions in perms that appID declares, as Maestro
 // grants "all" from the app's manifest. Undeclared ones cannot be granted
@@ -2686,10 +3199,22 @@ func (d *Driver) copyTextFrom(step *flow.CopyTextFromStep) *core.CommandResult {
 		}
 	}
 
-	if err := d.client.SetClipboard(text); err != nil {
-		return errorResult(err, fmt.Sprintf("Failed to copy to clipboard: %v", err))
+	// An element the device's own lookup found comes back with its text only.
+	// When that is empty, the screen snapshot has the content-desc the
+	// selector matched.
+	if text == "" && elem != nil {
+		if _, snap, snapErr := d.findElementByPageSourceOnce(step.Selector); snapErr == nil && snap != nil {
+			text = snap.Text
+			if text == "" {
+				text = snap.AccessibilityLabel
+			}
+		}
 	}
 
+	// The text is kept by the executor (maestro.copiedText, pasteText), as
+	// Maestro does; the device clipboard is left alone, as the Appium and iOS
+	// drivers leave it. Writing it could put the system's clipboard UI over
+	// the app, and the next tapOn landed on that instead.
 	return &core.CommandResult{
 		Success: true,
 		Message: fmt.Sprintf("Copied text: %s", text),
@@ -2735,16 +3260,14 @@ func (d *Driver) setClipboard(step *flow.SetClipboardStep) *core.CommandResult {
 func (d *Driver) setOrientation(step *flow.SetOrientationStep) *core.CommandResult {
 	orientation := strings.ToUpper(strings.ReplaceAll(step.Orientation, "_", ""))
 
-	if orientation == "PORTRAIT" || orientation == "LANDSCAPE" {
-		if err := d.client.SetOrientation(orientation); err != nil {
-			return errorResult(err, fmt.Sprintf("Failed to set orientation: %v", err))
-		}
-		return successResult(fmt.Sprintf("Set orientation to %s", orientation), nil)
-	}
-
+	// Every orientation is set over adb, as Maestro does: the agent's
+	// Device.setOrientation never turned the display, so PORTRAIT and
+	// LANDSCAPE did nothing (#256). LANDSCAPE is LANDSCAPE_LEFT.
 	var rotation string
 	switch orientation {
-	case "LANDSCAPELEFT":
+	case "PORTRAIT":
+		rotation = "0"
+	case "LANDSCAPE", "LANDSCAPELEFT":
 		rotation = "1"
 	case "UPSIDEDOWN":
 		rotation = "2"
@@ -2756,7 +3279,7 @@ func (d *Driver) setOrientation(step *flow.SetOrientationStep) *core.CommandResu
 	}
 
 	if d.device == nil {
-		return errorResult(fmt.Errorf("device not configured"), "Extended orientations require device access")
+		return errorResult(fmt.Errorf("device not configured"), "setOrientation requires device access")
 	}
 
 	if _, err := d.device.Shell("settings put system accelerometer_rotation 0"); err != nil {
@@ -2775,15 +3298,17 @@ func (d *Driver) setOrientation(step *flow.SetOrientationStep) *core.CommandResu
 	// worth saying.
 	want, _ := strconv.Atoi(rotation)
 	if err := core.WaitForDisplayRotation(d.device.Shell, want, rotationSettleTimeout, rotationPollInterval); err != nil {
+		d.noteRotation(core.DisplayRotation(d.device.Shell))
 		return successResult(fmt.Sprintf("Set orientation to %s (%v)", step.Orientation, err), nil)
 	}
+	d.noteRotation(want)
 
 	return successResult(fmt.Sprintf("Set orientation to %s", step.Orientation), nil)
 }
 
 // How long setOrientation waits for the display to report the new rotation
 // before moving on, and how often it looks.
-const (
+var (
 	rotationSettleTimeout = 5 * time.Second
 	rotationPollInterval  = 250 * time.Millisecond
 )
@@ -2804,6 +3329,15 @@ func (d *Driver) openLink(step *flow.OpenLinkStep) *core.CommandResult {
 		cmd = fmt.Sprintf("am start -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d %s", quoted)
 	} else {
 		cmd = fmt.Sprintf("am start -a android.intent.action.VIEW -d %s", quoted)
+	}
+
+	// Before the runner's first look at the browser's tabs, look now, so the
+	// tab this link opens counts as the runner's (closed when the driver
+	// closes) and not as one that was open before.
+	if d.webView != nil && !d.webView.hasLookedAtTabs() {
+		if socket := d.browserDevToolsSocket(); socket != "" {
+			d.webView.lookFirst(socket)
+		}
 	}
 
 	beforeHash, beforeErr := d.client.TreeHash()
@@ -3041,10 +3575,18 @@ func (d *Driver) waitUntil(step *flow.WaitUntilStep) *core.CommandResult {
 
 	// Browser mode: use JS RAF-based polling (60fps in-browser, single CDP call).
 	if d.isBrowserMode() && d.webView != nil && d.webView.isConnected() {
+		deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
+		var res *core.CommandResult
 		if waitingForVisible {
-			return d.assertVisibleBrowser(*selector, timeoutMs)
+			res = d.assertVisibleBrowser(*selector, timeoutMs)
+		} else {
+			res = d.assertNotVisibleBrowser(*selector, timeoutMs)
 		}
-		return d.assertNotVisibleBrowser(*selector, timeoutMs)
+		if res != nil {
+			return res
+		}
+		// The browser is gone (back in the app): wait there, in the time left.
+		timeoutMs = msUntil(deadline)
 	}
 
 	timeout := time.Duration(timeoutMs) * time.Millisecond

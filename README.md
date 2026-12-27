@@ -20,7 +20,9 @@
 [![npm](https://img.shields.io/npm/v/maestro-runner?label=npm&color=cb3837)](https://www.npmjs.com/package/maestro-runner)
 [![CI](https://github.com/devicelab-dev/maestro-runner/actions/workflows/ci.yml/badge.svg)](https://github.com/devicelab-dev/maestro-runner/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/devicelab-dev/maestro-runner/branch/main/graph/badge.svg)](https://codecov.io/gh/devicelab-dev/maestro-runner)
-[![Go Report Card](https://goreportcard.com/badge/github.com/devicelab-dev/maestro-runner?v=2)](https://goreportcard.com/report/github.com/devicelab-dev/maestro-runner)
+[![last release](https://img.shields.io/github/release-date/devicelab-dev/maestro-runner?label=last%20release)](https://github.com/devicelab-dev/maestro-runner/releases)
+[![platforms](https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20Web-3a9d5c)](https://open.devicelab.dev/maestro-runner/docs/getting-started)
+[![docs](https://img.shields.io/badge/docs-open.devicelab.dev-17a2b8)](https://open.devicelab.dev/maestro-runner/docs/getting-started)
 
 <b><a href="https://open.devicelab.dev/maestro-runner">Documentation</a></b> | <b><a href="#install">Get Started</a></b> | <b><a href="https://open.devicelab.dev/maestro-runner/docs/cli-reference">CLI Reference</a></b> | <b><a href="https://open.devicelab.dev/maestro-runner/docs/flow-commands">Flow Commands</a></b> | <b><a href="CONTRIBUTING.md">Contributing</a></b>
 
@@ -75,6 +77,14 @@ maestro-runner --driver appium --appium-url <server-url> test flow.yaml # Appium
 maestro-runner test --parallel 3 flows/                                 # Parallel on 3 devices
 ```
 
+## AI coding agents
+
+```bash
+maestro-runner skills install    # writes ~/.claude/skills/maestro-runner/SKILL.md
+```
+
+Installs a skill that tells Claude Code (and other agents that read `SKILL.md`) how to write Maestro flows, run them with maestro-runner, inspect the screen and read the reports. `--dir` writes it elsewhere (`.claude/skills/maestro-runner` in a repository), `--print` prints it. The file carries the binary's version and is replaced when you install from a newer release.
+
 ## Key Features
 
 - **Zero migration** — Runs your existing Maestro YAML flows as-is, no changes needed
@@ -85,7 +95,7 @@ maestro-runner test --parallel 3 flows/                                 # Parall
 - **DeviceLab driver** — The default driver on Android and iOS. On Android an on-device agent over WebSocket, ~2x faster than UIAutomator2 and ~5x faster than Maestro CLI; on iOS a prebuilt XCUITest agent, on simulators and real iPhones
 - **Parallel execution** — Dynamic work distribution across devices, not static sharding. Faster devices pick up more tests automatically, so no device sits idle
 - **App install built-in** — `--app-file app.apk` installs the app before testing, so you always test the right build
-- **Wide OS compatibility** — Android 5.0+ (API 21+) and iOS 15.0+, no version restrictions
+- **Wide OS compatibility** — Android and iOS 15.0+. On Android the default DeviceLab driver is built for Android 5.0+ (API 21+) and tested from Android 7.0 (API 24); the UIAutomator2 driver needs Android 8.0+ (API 26+)
 - **Reports** — HTML, JUnit XML, and Allure-compatible reports out of the box
 - **Clear error messages** — `element not found: text="Login"` instead of `io.grpc.StatusRuntimeException: UNKNOWN`
 - **Pre-flight validation** — Catches flow errors, circular dependencies, and missing files before execution starts
@@ -94,7 +104,7 @@ maestro-runner test --parallel 3 flows/                                 # Parall
 - **scrollUntilVisible** — Native scroll implementation that reliably finds off-screen elements
 - **Relative selectors** — Find elements by position: below, above, leftOf, rightOf, childOf
 - **JavaScript scripting** — Embedded JS runtime with HTTP client for dynamic test logic, no external dependencies
-- **Configurable timeouts** — Per-command and per-flow timeouts, `--wait-for-idle-timeout 0` to disable
+- **Configurable timeouts** — Per-command and per-flow timeouts, `--find-timeout 3000` to make a wrong selector fail in 3 s instead of 17 s, `--wait-for-idle-timeout 0` to disable
 - **Lightweight** — Single binary, no JVM required
 
 ## Supported Platforms & Drivers
@@ -104,7 +114,7 @@ maestro-runner test --parallel 3 flows/                                 # Parall
 | **DeviceLab** | Android | Default since v1.1.28. On-device WebSocket driver, ~2x faster than UIAutomator2. |
 | **UIAutomator2** | Android | `--driver uiautomator2`. Direct connection to the device, no external server needed. |
 | **DeviceLab** | iOS | Default since v1.1.28. The DeviceLab iOS agent, on simulators and real iPhones (real iPhones need `--team-id`). `--driver devicelab-legacy` keeps the previous runner. |
-| **WDA (WebDriverAgent)** | iOS | `--driver wda`. Supports simulators and physical devices. |
+| **WDA (WebDriverAgent)** | iOS | `--driver wda`. Supports simulators and physical devices. `--reuse-wda` leaves WebDriverAgent running between runs and reuses it. |
 | **Browser (CDP)** | Web | `--platform web`. Chrome/Chromium automation via Chrome DevTools Protocol. |
 | **Appium** | Android & iOS | `--driver appium`. For cloud testing providers and existing Appium infrastructure. |
 
@@ -232,6 +242,17 @@ waitForIdleTimeout: 3000    # Device idle wait (ms), 0 to disable
 - assertVisible: "Welcome"
 ```
 
+A flow file is one test, as in Maestro, also when its steps are all `runFlow`s: what one sub-flow keeps in `output` the next one reads, and a failing one ends the test. To run each `runFlow` of such a file as a test of its own instead, say so in its header (Maestro keeps the key and runs the file as one flow):
+
+```yaml
+suite: true                 # Each runFlow below runs as a flow of its own
+---
+- runFlow: login.yaml
+- runFlow: checkout.yaml
+```
+
+A suite holds only `runFlow` steps of files, two or more, without `when:`, an else or inline `commands:`, and has no `onFlowStart` or `onFlowComplete` of its own (its parts run as flows of their own, so those would never run); a file that says `suite: true` and holds anything else fails validation. Each part takes the suite's `appId` and `env`, and its `runFlow`'s `env`. The key splits only a file the run starts with: a file that a `runFlow` or `retry` runs is one sub-flow, and a part of a suite is one flow, `suite: true` or not, and the run's log warns. A folder of flows, or `flows:` in `config.yaml`, also runs several tests together.
+
 ## Visual Regression (`assertScreenshot`)
 
 `assertScreenshot` compares the current screen (optionally cropped with `cropOn`) against a reference PNG.
@@ -278,7 +299,8 @@ Turn it off with `MAESTRO_RUNNER_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`. Set
 `MAESTRO_RUNNER_TELEMETRY_DEBUG=1` to print the event instead of sending it.
 [Telemetry](https://open.devicelab.dev/maestro-runner/docs/telemetry) lists every field.
 
-The update check is separate and unchanged.
+The update check is separate: `MAESTRO_RUNNER_NO_UPDATE_CHECK=1` turns it off,
+and on CI the notice is not printed.
 
 ## Contributing
 

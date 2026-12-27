@@ -163,6 +163,68 @@ func TestSettleScreen(t *testing.T) {
 	}
 }
 
+// WaitForSettle is what a tap's waitToSettleTimeoutMs uses: it says whether
+// two screenshots in a row matched within the step's timeout. The next action
+// still settles, since the screen can start to move after this wait.
+func TestWaitForSettleComparesScreenshots(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		shot      func(i int) string // "" = the screenshot fails
+		still     bool
+		wantErr   bool
+		wantCalls int // 0 = until the timeout
+	}{
+		{"still screen", func(int) string { return "a" }, true, false, 2},
+		{"moves then rests", func(i int) string { return fmt.Sprint(min(i, 2)) }, true, false, 4},
+		{"never rests", func(i int) string { return fmt.Sprint(i) }, false, false, 0},
+		{"no screenshot", func(int) string { return "" }, false, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			calls := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/screenshot") {
+					t.Errorf("unexpected call: %s", r.URL.Path)
+				}
+				mu.Lock()
+				shot := tc.shot(calls)
+				calls++
+				mu.Unlock()
+				if shot == "" {
+					w.WriteHeader(http.StatusInternalServerError)
+					jsonResponse(w, map[string]interface{}{"value": map[string]interface{}{"error": "unknown error", "message": "no screenshot"}})
+					return
+				}
+				jsonResponse(w, map[string]interface{}{"value": base64.StdEncoding.EncodeToString([]byte(shot))})
+			}))
+			defer server.Close()
+			d := createTestDriver(server)
+			d.screenMayMove = true
+
+			start := time.Now()
+			still, err := d.WaitForSettle(200, 0)
+			if still != tc.still || (err != nil) != tc.wantErr {
+				t.Errorf("WaitForSettle = %v, %v, want %v and error %v", still, err, tc.still, tc.wantErr)
+			}
+			if tc.wantCalls > 0 && calls != tc.wantCalls {
+				t.Errorf("screenshots = %d, want %d", calls, tc.wantCalls)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Errorf("did not stop at the timeout: %v", took)
+			}
+			if !d.screenMayMove {
+				t.Error("the next action would not settle")
+			}
+		})
+	}
+}
+
+// The executor picks a driver's own settle by this method's signature; without
+// it, waitToSettleTimeoutMs reads the page source at least four times per tap.
+var _ interface {
+	WaitForSettle(timeoutMs, quietMs int) (bool, error)
+} = (*Driver)(nil)
+
 // A step after one that can move the screen waits for it to settle; an
 // assert, or a step after one that moves nothing, does not.
 func TestExecuteSettlesOnlyAfterMovingStep(t *testing.T) {
@@ -190,13 +252,52 @@ func TestExecuteSettlesOnlyAfterMovingStep(t *testing.T) {
 	if shots != 0 {
 		t.Fatalf("a non-acting step settled (%d screenshots)", shots)
 	}
-	d.Execute(&flow.SwipeStep{Direction: "up"}) // previous step moved nothing
-	if shots != 0 {
-		t.Fatalf("settled after a step that moves nothing (%d screenshots)", shots)
-	}
-	d.Execute(&flow.SwipeStep{Direction: "up"}) // previous step was a swipe
+	d.Execute(&flow.SwipeStep{Direction: "up"}) // the swipe before it is still settling: no action since
 	if shots != 2 {
-		t.Errorf("screenshots = %d, want 2 (one settle after the swipe)", shots)
+		t.Fatalf("screenshots = %d, want 2 (the first swipe's settle, kept over the clipboard step)", shots)
+	}
+	d.Execute(&flow.SetClipboardStep{Text: "x"})
+	d.Execute(&flow.CopyTextFromStep{Selector: flow.Selector{ID: "x"}}) // acts, moves nothing
+	if shots != 4 {
+		t.Fatalf("screenshots = %d, want 4 (a settle before the copy)", shots)
+	}
+	d.Execute(&flow.SwipeStep{Direction: "up"}) // previous action moved nothing
+	if shots != 4 {
+		t.Errorf("settled after an action that moves nothing (%d screenshots)", shots)
+	}
+}
+
+// A tap, then a check, then a tap: the second tap settles though a check came
+// between (login_to_registration: the check answered while the sheet the first
+// tap opened still slid up, and the tap on the sheet was lost).
+func TestExecuteSettlesAfterACheckBetweenTaps(t *testing.T) {
+	var mu sync.Mutex
+	shots := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/screenshot") {
+			mu.Lock()
+			shots++
+			mu.Unlock()
+			jsonResponse(w, map[string]interface{}{"value": base64.StdEncoding.EncodeToString([]byte("same"))})
+			return
+		}
+		jsonResponse(w, map[string]interface{}{"status": 0})
+	}))
+	defer server.Close()
+	d := createTestDriver(server)
+
+	d.Execute(&flow.TapOnPointStep{Point: "50%,50%"})
+	check := &flow.AssertVisibleStep{Selector: flow.Selector{ID: "x"}}
+	check.TimeoutMs = 100
+	d.Execute(check)
+	d.Execute(&flow.RunScriptStep{Script: "x.js"})
+	if shots != 0 {
+		t.Fatalf("a check or a script settled (%d screenshots)", shots)
+	}
+	d.Execute(&flow.TapOnPointStep{Point: "50%,50%"})
+	if shots != 2 {
+		t.Errorf("screenshots = %d, want 2 (the tap after the check settles)", shots)
 	}
 }
 

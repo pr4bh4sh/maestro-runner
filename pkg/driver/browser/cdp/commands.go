@@ -268,13 +268,11 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 }
 
 // longPressDuration returns the press duration for a long press, defaulting to
-// a second when the flow does not say. The step has always carried
-// `duration:`; the mouse paths used to hardcode the default and drop it.
+// 3 s (Maestro's web clickAndHold) when the flow does not say. The step has
+// always carried `duration:`; the mouse paths used to hardcode the default and
+// drop it.
 func longPressDuration(step *flow.LongPressOnStep) time.Duration {
-	if step.DurationMs > 0 {
-		return time.Duration(step.DurationMs) * time.Millisecond
-	}
-	return time.Second
+	return time.Duration(core.LongPressMs(step.DurationMs)) * time.Millisecond
 }
 
 // longPressOn performs a long press (mouse down, hold, mouse up).
@@ -1484,7 +1482,9 @@ func (d *Driver) evalBrowserScript(step *flow.EvalBrowserScriptStep) *core.Comma
 	// and Page.Eval sets AwaitPromise=true, so await works inside the script.
 	js := fmt.Sprintf("async () => { %s }", step.Script)
 
-	obj, err := d.page.Eval(js)
+	// A flow's own script may await for as long as it likes: it is the one
+	// call the driver puts no time limit on.
+	obj, err := d.page.Context(withoutCeiling(d.page.GetContext())).Eval(js)
 	if err != nil {
 		return errorResult(fmt.Errorf("evalBrowserScript: %w", err), "")
 	}

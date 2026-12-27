@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -21,10 +22,16 @@ type hNode struct {
 	// Element states, emitted only when notable so the tree stays uncluttered:
 	// Enabled is set false only when disabled; Checked only for checkable
 	// elements; Selected/Focused only when true.
-	Enabled  *bool   `json:"enabled,omitempty"`
-	Checked  *bool   `json:"checked,omitempty"`
-	Selected *bool   `json:"selected,omitempty"`
-	Focused  *bool   `json:"focused,omitempty"`
+	Enabled  *bool `json:"enabled,omitempty"`
+	Checked  *bool `json:"checked,omitempty"`
+	Selected *bool `json:"selected,omitempty"`
+	Focused  *bool `json:"focused,omitempty"`
+	// Android only, when the node carries them: a field's validation error
+	// (which text selectors match), and for reading only, the state a
+	// toggle or progress bar announces and a pane's title.
+	Error    string  `json:"error,omitempty"`
+	State    string  `json:"state,omitempty"`
+	Pane     string  `json:"pane,omitempty"`
 	Children []hNode `json:"children,omitempty"`
 }
 
@@ -105,16 +112,23 @@ func parseJSON(raw []byte) (hNode, error) {
 func parseFlatJSON(raw []byte) (hNode, error) {
 	var doc struct {
 		Nodes []struct {
-			Index       int     `json:"index"`
-			Type        string  `json:"type"`
-			Label       string  `json:"label"`
-			Identifier  string  `json:"identifier"`
-			Value       string  `json:"value"`
-			Rect        hBounds `json:"rect"`
-			Enabled     bool    `json:"enabled"`
-			Focused     *bool   `json:"focused"`
-			Selected    *bool   `json:"selected"`
-			ParentIndex *int    `json:"parentIndex"`
+			Index      int    `json:"index"`
+			Type       string `json:"type"`
+			Label      string `json:"label"`
+			Identifier string `json:"identifier"`
+			Value      string `json:"value"`
+			// The runner reports points, which can be fractional
+			// (158.33 on a 3x screen).
+			Rect struct {
+				X      float64 `json:"x"`
+				Y      float64 `json:"y"`
+				Width  float64 `json:"width"`
+				Height float64 `json:"height"`
+			} `json:"rect"`
+			Enabled     bool  `json:"enabled"`
+			Focused     *bool `json:"focused"`
+			Selected    *bool `json:"selected"`
+			ParentIndex *int  `json:"parentIndex"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -128,7 +142,12 @@ func parseFlatJSON(raw []byte) (hNode, error) {
 		if text == "" {
 			text = n.Value
 		}
-		b := n.Rect
+		b := hBounds{
+			X:      int(math.Round(n.Rect.X)),
+			Y:      int(math.Round(n.Rect.Y)),
+			Width:  int(math.Round(n.Rect.Width)),
+			Height: int(math.Round(n.Rect.Height)),
+		}
 		node := hNode{Type: n.Type, ID: n.Identifier, Text: text, Bounds: &b}
 		if !n.Enabled {
 			node.Enabled = boolPtr(false)
@@ -239,6 +258,9 @@ func convertXML(n rawXML, android bool) hNode {
 		if n.attr("focused") == "true" {
 			out.Focused = boolPtr(true)
 		}
+		out.Error = n.attr("error")
+		out.State = n.attr("state-description")
+		out.Pane = n.attr("pane-title")
 	} else {
 		// iOS WDA: the element tag name is the type; attrs carry name/label.
 		out.Type = strings.TrimPrefix(n.XMLName.Local, "XCUIElementType")
@@ -329,7 +351,8 @@ func renderFind(n hNode, needle string, b *strings.Builder) {
 func nodeMatches(n hNode, needle string) bool {
 	return strings.Contains(strings.ToLower(n.Type), needle) ||
 		strings.Contains(strings.ToLower(n.ID), needle) ||
-		strings.Contains(strings.ToLower(n.Text), needle)
+		strings.Contains(strings.ToLower(n.Text), needle) ||
+		strings.Contains(strings.ToLower(n.Error), needle)
 }
 
 func compactLine(n hNode, depth int) string {
@@ -345,6 +368,15 @@ func compactLine(n hNode, depth int) string {
 	}
 	if n.Text != "" {
 		b.WriteString(fmt.Sprintf("  text=%q", n.Text))
+	}
+	if n.Error != "" {
+		b.WriteString(fmt.Sprintf("  error=%q", n.Error))
+	}
+	if n.State != "" {
+		b.WriteString(fmt.Sprintf("  state=%q", n.State))
+	}
+	if n.Pane != "" {
+		b.WriteString(fmt.Sprintf("  pane=%q", n.Pane))
 	}
 	if n.Bounds != nil {
 		b.WriteString(fmt.Sprintf("  (%d,%d %dx%d)", n.Bounds.X, n.Bounds.Y, n.Bounds.Width, n.Bounds.Height))
