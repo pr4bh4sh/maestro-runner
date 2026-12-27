@@ -287,8 +287,8 @@ func TestUnmarshalStep_ClientPayloads(t *testing.T) {
 		payload string
 		want    Step
 	}{
-		{`{"type":"dragAndDrop","from":"50%, 80%","to":{"id":"slot-2"},"holdDuration":1500,"duration":800,"label":"L"}`,
-			&DragAndDropStep{BaseStep: base(StepDragAndDrop), From: Selector{Text: "50%, 80%"}, To: Selector{ID: "slot-2"}, HoldDuration: 1500, Duration: 800}},
+		{`{"type":"dragAndDrop","from":"Buy milk","to":{"id":"slot-2"},"holdDuration":1500,"duration":800,"label":"L"}`,
+			&DragAndDropStep{BaseStep: base(StepDragAndDrop), From: Selector{Text: "Buy milk"}, To: Selector{ID: "slot-2"}, HoldDuration: 1500, Duration: 800}},
 		{`{"type":"setDarkMode","enabled":true,"label":"L"}`, &SetDarkModeStep{BaseStep: base(StepSetDarkMode), Enabled: true}},
 		{`{"type":"setDarkMode","enabled":false,"label":"L"}`, &SetDarkModeStep{BaseStep: base(StepSetDarkMode)}},
 		{`{"type":"setAirplaneMode","enabled":true,"label":"L"}`, &SetAirplaneModeStep{BaseStep: base(StepSetAirplaneMode), Enabled: true}},
@@ -330,6 +330,39 @@ func TestUnmarshalStep_ClientPayloads(t *testing.T) {
 
 	if _, err := UnmarshalStep([]byte(`{"type":"setDarkMode","enabled":"yes"}`)); err == nil {
 		t.Error("a field of the wrong type should be an error")
+	}
+}
+
+// The same dragAndDrop must decode the same from JSON as from YAML: missing (or
+// zero) durations default to 1000 ms, and both ends are required.
+func TestUnmarshalStep_DragAndDropMatchesYAML(t *testing.T) {
+	for _, body := range []string{
+		`{"from":"Buy milk","to":{"id":"slot-2"}}`,
+		`{"from":"Buy milk","to":{"id":"slot-2"},"holdDuration":0,"duration":0}`,
+		`{"from":"Buy milk","to":{"id":"slot-2"},"holdDuration":1500,"duration":800}`,
+		`{"to":"Done"}`,
+		`{"from":"Buy milk"}`,
+	} {
+		// A JSON object is also a YAML mapping, so both parsers read one body.
+		parsed, yamlErr := Parse([]byte("appId: a\n---\n- dragAndDrop: "+body+"\n"), "flow.yaml")
+		got, jsonErr := UnmarshalStep([]byte(`{"type":"dragAndDrop",` + body[1:]))
+		if (yamlErr == nil) != (jsonErr == nil) {
+			t.Errorf("%s: YAML error %v, JSON error %v", body, yamlErr, jsonErr)
+			continue
+		}
+		if yamlErr != nil {
+			continue
+		}
+		if want := parsed.Steps[0]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\nJSON %+v\nYAML %+v", body, got, want)
+		}
+	}
+
+	// An empty end, or a point, which selectors in JSON do not carry.
+	for _, from := range []string{`""`, `{}`, `{"point":"50%, 80%"}`} {
+		if step, err := UnmarshalStep([]byte(`{"type":"dragAndDrop","to":"Done","from":` + from + `}`)); err == nil {
+			t.Errorf("from %s decoded to %+v, want an error", from, step)
+		}
 	}
 }
 

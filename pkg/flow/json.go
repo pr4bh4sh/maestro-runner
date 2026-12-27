@@ -296,7 +296,14 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 		return &s, nil
 
 	case StepDragAndDrop:
-		return decodeInto(data, &DragAndDropStep{})
+		var s DragAndDropStep
+		if _, err := decodeInto(data, &s); err != nil {
+			return nil, err
+		}
+		if err := s.finish(); err != nil {
+			return nil, err
+		}
+		return &s, nil
 	case StepSetDarkMode:
 		return decodeInto(data, &SetDarkModeStep{})
 	case StepSetAirplaneMode:

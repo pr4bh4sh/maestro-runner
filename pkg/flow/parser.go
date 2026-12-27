@@ -580,19 +580,8 @@ func decodeStep(stepType StepType, valueNode *yaml.Node, sourcePath string) (Ste
 		if err := valueNode.Decode(&s); err != nil {
 			return nil, wrapParseError(sourcePath, valueNode.Line, err)
 		}
-		if s.From.IsEmpty() && s.From.Point == "" {
-			return nil, wrapParseError(sourcePath, valueNode.Line,
-				fmt.Errorf("dragAndDrop: from requires a selector or point"))
-		}
-		if s.To.IsEmpty() && s.To.Point == "" {
-			return nil, wrapParseError(sourcePath, valueNode.Line,
-				fmt.Errorf("dragAndDrop: to requires a selector or point"))
-		}
-		if s.HoldDuration == 0 {
-			s.HoldDuration = 1000
-		}
-		if s.Duration == 0 {
-			s.Duration = 1000
+		if err := s.finish(); err != nil {
+			return nil, wrapParseError(sourcePath, valueNode.Line, err)
 		}
 		s.StepType = stepType
 		return &s, nil
