@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2326,6 +2329,74 @@ func TestNewFailedNavigationClosesTheBrowser(t *testing.T) {
 		t.Fatalf("the profile is still in use after the failed start: %v", err)
 	}
 	_ = d.Close()
+}
+
+// A first page that never finishes loading is an error, not a panic.
+func TestOpenFirstPageThatNeverLoads(t *testing.T) {
+	stop := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/never.png" {
+			<-stop
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<h1>Slow</h1><img src="/never.png">`))
+	}))
+	defer ts.Close()
+	defer close(stop)
+
+	d := newTestDriver(t, "")
+	defer d.Close()
+	d.calls.ceiling = 2 * time.Second // instead of callCeiling, to keep this quick
+	if err := d.openFirstPage(ts.URL); err == nil || !strings.Contains(err.Error(), "did not finish loading") {
+		t.Errorf("err = %v, want one that says the page did not finish loading", err)
+	}
+}
+
+// A browser that starts but cannot be driven must not be left running.
+func TestNewFailedConnectionKillsTheBrowser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in browser is a shell script")
+	}
+	// It answers rod's version request and refuses the WebSocket.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/json/version" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"webSocketDebuggerUrl":"ws://%s/devtools/browser/x"}`, r.Host)
+	}))
+	defer ts.Close()
+
+	dir := t.TempDir()
+	pidFile, bin := filepath.Join(dir, "pid"), filepath.Join(dir, "browser")
+	script := fmt.Sprintf("#!/bin/sh\necho $$ > '%s'\necho 'DevTools listening on ws://%s/devtools/browser/x' >&2\nexec sleep 60\n",
+		pidFile, strings.TrimPrefix(ts.URL, "http://"))
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //#nosec G306 -- must be executable
+		t.Fatal(err)
+	}
+
+	if _, err := New(Config{Headless: true, ChromeBin: bin}); err == nil || !strings.Contains(err.Error(), "connect") {
+		t.Fatalf("err = %v, want a connection error", err)
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("the stand-in browser did not start: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); proc.Signal(syscall.Signal(0)) == nil; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			_ = proc.Kill()
+			t.Fatal("the browser is still running")
+		}
+	}
 }
 
 func TestNewInvalidChromeBin(t *testing.T) {
