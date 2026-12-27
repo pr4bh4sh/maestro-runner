@@ -32,6 +32,27 @@ Examples:
 			Value:   9999,
 			EnvVars: []string{"MAESTRO_SERVER_PORT"},
 		},
+		waitForIdleTimeoutFlag(),
+		&cli.BoolFlag{
+			Name:  "headed",
+			Usage: "Show the browser window for web sessions (default is headless)",
+		},
+		&cli.StringFlag{
+			Name:    "browser",
+			Usage:   "Browser for web sessions: chrome, chromium, or path to binary",
+			EnvVars: []string{"MAESTRO_BROWSER"},
+		},
+		&cli.StringFlag{
+			Name:    "window-size",
+			Aliases: []string{"screen-size"},
+			Usage:   "Browser viewport for web sessions as WxH, e.g. 390x844 (default 1280x800)",
+			EnvVars: []string{"MAESTRO_WINDOW_SIZE"},
+		},
+		&cli.StringFlag{
+			Name:    "user-data-dir",
+			Usage:   "Chrome user-data-dir for a persistent profile across web sessions",
+			EnvVars: []string{"MAESTRO_USER_DATA_DIR"},
+		},
 	},
 	Action: runServer,
 }
@@ -49,30 +70,58 @@ func resolveDriver(requestDriver, flagDriver string) string {
 	return flagDriver
 }
 
-func runServer(c *cli.Context) error {
-	// Helper to get flag value from current or parent context
-	getString := func(name string) string {
-		if c.IsSet(name) {
-			return c.String(name)
+// newSessionDriverFactory returns the function that opens the driver for a
+// POST /session. The request picks the platform, device, app and driver; the
+// command line gives the rest, for every session.
+func newSessionDriverFactory(c *cli.Context, create func(*RunConfig) (core.Driver, func(), error)) func(server.SessionRequest) (core.Driver, func(), error) {
+	// The context that holds name: a flag given before `server` is on the parent.
+	flagContext := func(name string) *cli.Context {
+		if parent := c.Lineage()[1]; !c.IsSet(name) && parent != nil && parent.IsSet(name) {
+			return parent
 		}
-		if c.Lineage()[1] != nil {
-			return c.Lineage()[1].String(name)
-		}
-		return c.String(name)
+		return c
 	}
-	getBool := func(name string) bool {
-		if c.IsSet(name) {
-			return c.Bool(name)
-		}
-		if c.Lineage()[1] != nil {
-			return c.Lineage()[1].Bool(name)
-		}
-		return c.Bool(name)
-	}
+	getString := func(name string) string { return flagContext(name).String(name) }
 
+	return func(req server.SessionRequest) (core.Driver, func(), error) {
+		cfg := &RunConfig{
+			Platform:           strings.ToLower(req.PlatformName),
+			Driver:             resolveDriver(req.Driver, getString("driver")),
+			AppID:              req.AppID,
+			AppFile:            getString("app-file"),
+			AppiumURL:          getString("appium-url"),
+			CapsFile:           getString("caps"),
+			TeamID:             getString("team-id"),
+			WaitForIdleTimeout: flagContext("wait-for-idle-timeout").Int("wait-for-idle-timeout"),
+			Headed:             flagContext("headed").Bool("headed"),
+			Browser:            getString("browser"),
+			WindowSize:         getString("window-size"),
+			UserDataDir:        getString("user-data-dir"),
+		}
+		if req.DeviceID != "" {
+			cfg.Devices = []string{req.DeviceID}
+		}
+
+		// CreateWebDriver expands ${...} with the runner's environment. From a
+		// request, that would send the environment to a URL the client chose.
+		if cfg.Platform == "web" && strings.Contains(cfg.AppID, "${") {
+			return nil, nil, fmt.Errorf("appId must be a plain URL: ${...} is not expanded in server sessions")
+		}
+
+		driver, cleanup, err := create(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		// As the flow runner does: some drivers act on 0 only through this call.
+		if err := driver.SetWaitForIdleTimeout(cfg.WaitForIdleTimeout); err != nil {
+			logger.Warn("set wait-for-idle timeout: %v", err)
+		}
+		return driver, cleanup, nil
+	}
+}
+
+func runServer(c *cli.Context) error {
 	port := c.Int("port")
-	verbose := getBool("verbose")
-	_ = verbose
 
 	// Initialize logging
 	if err := logger.Init("maestro-server.log"); err != nil {
@@ -80,38 +129,7 @@ func runServer(c *cli.Context) error {
 	}
 	defer logger.Close()
 
-	// Create server with driver factory
-	srv := server.New(func(req server.SessionRequest) (core.Driver, func(), error) {
-		platform := strings.ToLower(req.PlatformName)
-
-		// The per-request driver wins; --driver on the command line is the
-		// fallback. Without the fallback the flag was silently ignored and every
-		// session fell back to the platform default (devicelab on Android), so
-		// `--driver uiautomator2 server` started a devicelab driver anyway.
-		cfg := &RunConfig{
-			Platform: platform,
-			Driver:   resolveDriver(req.Driver, getString("driver")),
-			AppID:    req.AppID,
-		}
-		if req.DeviceID != "" {
-			cfg.Devices = []string{req.DeviceID}
-		}
-
-		// Inherit global flags
-		cfg.AppFile = getString("app-file")
-		cfg.AppiumURL = getString("appium-url")
-		cfg.CapsFile = getString("caps")
-		cfg.TeamID = getString("team-id")
-
-		switch platform {
-		case "android":
-			return CreateAndroidDriver(cfg)
-		case "ios":
-			return CreateIOSDriver(cfg)
-		default:
-			return nil, nil, fmt.Errorf("unsupported platform: %s", req.PlatformName)
-		}
-	})
+	srv := server.New(newSessionDriverFactory(c, CreateDriver))
 
 	// Create HTTP server
 	addr := fmt.Sprintf(":%d", port)

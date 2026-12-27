@@ -144,8 +144,10 @@ maestro-runner includes an HTTP server for programmatic test execution via JSON,
 ```bash
 maestro-runner server                                # Start on default port 9999
 maestro-runner server --port 8080                    # Custom port
-maestro-runner --platform android server             # Pre-select platform
+maestro-runner server --browser chrome --headed      # Show Chrome in web sessions
 ```
+
+The server has no authentication and listens on all network interfaces. Run it only on a trusted network. See [REST API Server](docs/rest-api-server.md) for sessions, web browser flags, step types and security.
 
 **Endpoints:**
 

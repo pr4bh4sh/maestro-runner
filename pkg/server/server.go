@@ -234,9 +234,10 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Detect content type from the hierarchy bytes
+	// Detect content type from the hierarchy bytes: the browser driver returns
+	// a JSON array, some mobile drivers a JSON object, the others XML.
 	contentType := "application/xml"
-	if len(hierarchy) > 0 && hierarchy[0] == '{' {
+	if len(hierarchy) > 0 && (hierarchy[0] == '{' || hierarchy[0] == '[') {
 		contentType = "application/json"
 	}
 	w.Header().Set("Content-Type", contentType)
