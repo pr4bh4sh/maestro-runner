@@ -196,6 +196,7 @@ func New(cfg Config) (*Driver, error) {
 	// Navigate to initial URL if provided
 	if cfg.URL != "" {
 		if err := page.Navigate(cfg.URL); err != nil {
+			_ = d.Close() // or the browser stays up and keeps its profile locked
 			return nil, fmt.Errorf("failed to navigate to %s: %w", cfg.URL, err)
 		}
 		page.MustWaitLoad()

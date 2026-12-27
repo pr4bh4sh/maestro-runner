@@ -2307,6 +2307,27 @@ func TestAXNodeToElementWalksUpTextNode(t *testing.T) {
 	}
 }
 
+// A first page that cannot load must not leave the browser running: it kept
+// the profile locked, so the REST server could open no other web session.
+func TestNewFailedNavigationClosesTheBrowser(t *testing.T) {
+	// Not t.TempDir, for the reason given in TestUserDataDir.
+	dir, err := os.MkdirTemp("", "maestro-user-data-dir-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	// Port 1 is blocked by Chrome itself, so nothing is contacted.
+	if _, err := New(Config{Headless: true, URL: "http://127.0.0.1:1/", UserDataDir: dir}); err == nil {
+		t.Fatal("New with an unreachable URL should fail")
+	}
+	d, err := New(Config{Headless: true, UserDataDir: dir})
+	if err != nil {
+		t.Fatalf("the profile is still in use after the failed start: %v", err)
+	}
+	_ = d.Close()
+}
+
 func TestNewInvalidChromeBin(t *testing.T) {
 	_, err := New(Config{
 		Headless:  true,
