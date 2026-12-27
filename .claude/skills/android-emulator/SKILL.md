@@ -65,6 +65,7 @@ cd ~/.android/avd
   # find, not a glob: zsh aborts the whole command on an unmatched pattern.
   find ci35.avd -maxdepth 1 \( -name '*.img' -o -name '*.qcow2' \) -delete
 }
+[ -f ci35.ini ] || cp Pixel_9a_1.ini ci35.ini
 # The copied ci35.ini still points at the source AVD, so `-avd ci35` would boot that one.
 # Runs every time: it also repairs a ci35.ini made before this line existed.
 sed -i '' -e "s|^path=.*|path=$HOME/.android/avd/ci35.avd|" -e 's|^path.rel=.*|path.rel=avd/ci35.avd|' ci35.ini
