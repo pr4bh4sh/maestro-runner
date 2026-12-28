@@ -477,8 +477,8 @@ func FilterContainsChild(elements []*ParsedElement, anchor *ParsedElement) []*Pa
 // isDescendantOf reports whether elem sits under anchor in the parsed element tree, which is what
 // Maestro's childOf means. A position check alone also matches elements that merely lie inside the
 // anchor's rectangle, such as list rows behind an overlay that covers them, and turns a failing
-// assertion into a pass. Anchors rebuilt from a relative selector carry no tree links; for those,
-// fall back to bounds containment.
+// assertion into a pass. An anchor with no parent and no children has no tree to go by; for that
+// one, fall back to bounds containment.
 func isDescendantOf(elem, anchor *ParsedElement) bool {
 	if anchor.Parent == nil && len(anchor.Children) == 0 {
 		return isInside(elem.Bounds, anchor.Bounds)
