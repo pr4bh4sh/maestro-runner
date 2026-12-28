@@ -64,6 +64,15 @@ const TAP_ON_STEP_KEYS = new Set([
   "retryTapIfNoChange", "waitUntilVisible", "waitToSettleTimeoutMs",
 ]);
 
+/** Copy a selector with every `index`, nested ones too, as a string (Go flow.Selector.Index). */
+function indexAsString(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(indexAsString);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, k === "index" && v != null ? String(v) : indexAsString(v)]),
+  );
+}
+
 /**
  * Build a tapOn step from one `tapFirstMatch` entry.
  *
@@ -79,12 +88,13 @@ export function tapOnCandidate(candidate: Record<string, unknown>): Step {
     for (const [key, value] of Object.entries(candidate)) {
       (TAP_ON_STEP_KEYS.has(key) ? step : selector)[key] = value;
     }
-    if (selector.index != null) selector.index = String(selector.index);
-    if (Object.keys(selector).length > 0) step.selector = selector;
+    if (Object.keys(selector).length > 0) step.selector = indexAsString(selector);
   }
   // The iOS drivers report a missed optional tap as success, which would stop
   // the caller at the first entry. Keep only the shorter optional timeout.
   delete step.optional;
+  // 7000 is the drivers' default optional-find timeout (OptionalFindTimeout),
+  // so a changed optional budget does not apply here.
   step.timeout = step.timeout || 7000;
   return step;
 }

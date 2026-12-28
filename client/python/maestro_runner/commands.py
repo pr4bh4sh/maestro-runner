@@ -87,6 +87,18 @@ _TAP_ON_STEP_KEYS = frozenset({
 })
 
 
+def _index_as_string(value: Any) -> Any:
+    """Copy a selector with every ``index``, nested ones too, as a string (Go Selector.Index)."""
+    if isinstance(value, list):
+        return [_index_as_string(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        k: str(v) if k == "index" and v is not None else _index_as_string(v)
+        for k, v in value.items()
+    }
+
+
 def tap_on_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
     """Build a tapOn step from one ``tap_first_match`` entry.
 
@@ -100,13 +112,13 @@ def tap_on_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
         selector: dict[str, Any] = {}
         for key, value in candidate.items():
             (step if key in _TAP_ON_STEP_KEYS else selector)[key] = value
-        if selector.get("index") is not None:
-            selector["index"] = str(selector["index"])
         if selector:
-            step["selector"] = selector
+            step["selector"] = _index_as_string(selector)
     # The iOS drivers report a missed optional tap as success, which would stop
     # the caller at the first entry. Keep only the shorter optional timeout.
     step.pop("optional", None)
+    # 7000 is the drivers' default optional-find timeout (OptionalFindTimeout),
+    # so a changed optional budget does not apply here.
     step["timeout"] = step.get("timeout") or 7000
     return step
 

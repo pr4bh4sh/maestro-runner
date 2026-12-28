@@ -419,6 +419,19 @@ class TestTapFirstMatch:
             ({"text": "OK"}, {"selector": {"text": "OK"}}),
             ({"id": "ok", "index": 1}, {"selector": {"id": "ok", "index": "1"}}),
             (
+                {"text": "x", "below": {"text": "y", "index": 1}},
+                {"selector": {"text": "x", "below": {"text": "y", "index": "1"}}},
+            ),
+            (
+                {"text": "x", "containsDescendants": [{"id": "a", "index": 2}, {"text": "b"}]},
+                {
+                    "selector": {
+                        "text": "x",
+                        "containsDescendants": [{"id": "a", "index": "2"}, {"text": "b"}],
+                    }
+                },
+            ),
+            (
                 {"text": "OK", "childOf": {"id": "dialog"}, "timeout": 500, "label": "ok"},
                 {
                     "selector": {"text": "OK", "childOf": {"id": "dialog"}},
