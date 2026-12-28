@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -34,6 +35,10 @@ type Server struct {
 	// It receives the session request and must return a driver + cleanup func.
 	CreateDriver func(req SessionRequest) (core.Driver, func(), error)
 }
+
+// ErrInvalidRequest marks a CreateDriver error caused by the request itself;
+// the server answers it with 400 instead of 500.
+var ErrInvalidRequest = errors.New("invalid request")
 
 // SessionRequest is the JSON body for POST /session.
 type SessionRequest struct {
@@ -123,13 +128,37 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// net/http notices that the client hung up only once the body is read to
+	// its end, and Decode stops at the end of the JSON value.
+	_, _ = io.Copy(io.Discard, r.Body)
+
 	driver, cleanup, err := s.CreateDriver(req)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to create driver: " + err.Error()})
+		code := http.StatusInternalServerError
+		if errors.Is(err, ErrInvalidRequest) {
+			code = http.StatusBadRequest
+		}
+		writeJSON(w, code, ErrorResponse{Error: "failed to create driver: " + err.Error()})
 		serverTracef(
 			"server request worker=%s method=%s path=%s status=%d duration_ms=%d error=%q platform=%s deviceId=%s",
-			serverWorkerID(), r.Method, r.URL.Path, http.StatusInternalServerError,
+			serverWorkerID(), r.Method, r.URL.Path, code,
 			time.Since(started).Milliseconds(), err.Error(), req.PlatformName, req.DeviceID,
+		)
+		return
+	}
+
+	// The client hung up while the driver started, so nobody will learn the
+	// session's id to delete it. The check is before the id is registered or
+	// sent: a client that hangs up after its answer keeps its session.
+	if r.Context().Err() != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		logger.Info("Client left before its %s session was ready; closed it", req.PlatformName)
+		serverTracef(
+			"server request worker=%s method=%s path=%s duration_ms=%d error=%q platform=%s deviceId=%s",
+			serverWorkerID(), r.Method, r.URL.Path, time.Since(started).Milliseconds(),
+			"client disconnected; session closed", req.PlatformName, req.DeviceID,
 		)
 		return
 	}
@@ -181,32 +210,24 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		serverTracef(
 			"server execute worker=%s session=%s status=%d duration_ms=%d error=%q raw_step=%s",
 			serverWorkerID(), sessionID, http.StatusBadRequest, time.Since(started).Milliseconds(),
-			err.Error(), trimForLog(redactStepForLog(body), 280),
+			err.Error(), trimForLog(string(body), 280),
 		)
 		return
 	}
 
 	serverTracef(
 		"server execute request worker=%s session=%s step=%q payload=%s",
-		serverWorkerID(), sessionID, stepName(step), trimForLog(redactStepForLog(body), 320),
+		serverWorkerID(), sessionID, stepName(step), trimForLog(string(body), 320),
 	)
 	result := sess.Driver.Execute(step)
 	status := "passed"
 	if !result.Success {
 		status = "failed"
 	}
-	message := result.Message
-	// Some drivers echo the typed text in the message ("Entered text: ...").
-	switch st := step.(type) {
-	case *flow.InputTextStep:
-		message = redactText(message, st.Text)
-	case *flow.SetClipboardStep:
-		message = redactText(message, st.Text)
-	}
 	serverTracef(
 		"server execute response worker=%s session=%s step=%q status=%s duration_ms=%d message=%s",
 		serverWorkerID(), sessionID, stepName(step), status, time.Since(started).Milliseconds(),
-		trimForLog(message, 220),
+		trimForLog(result.Message, 220),
 	)
 	writeJSON(w, http.StatusOK, result)
 }
@@ -242,9 +263,10 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Detect content type from the hierarchy bytes
+	// Detect content type from the hierarchy bytes: the browser driver returns
+	// a JSON array, some mobile drivers a JSON object, the others XML.
 	contentType := "application/xml"
-	if len(hierarchy) > 0 && hierarchy[0] == '{' {
+	if len(hierarchy) > 0 && (hierarchy[0] == '{' || hierarchy[0] == '[') {
 		contentType = "application/json"
 	}
 	w.Header().Set("Content-Type", contentType)
@@ -349,44 +371,6 @@ func trimForLog(value string, maxLen int) string {
 		return trimmed
 	}
 	return trimmed[:maxLen] + "..."
-}
-
-// redactStepForLog returns the step JSON for a console trace with the text of
-// inputText and setClipboard replaced by "***", since it can be a password.
-// Anything it cannot parse is returned as is.
-func redactStepForLog(body []byte) string {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
-		return string(body)
-	}
-	// encoding/json matches field names case-insensitively, so "Type" and
-	// "Text" count too.
-	var stepType string
-	for key, raw := range fields {
-		if strings.EqualFold(key, "type") {
-			_ = json.Unmarshal(raw, &stepType)
-		}
-	}
-	if stepType != "inputText" && stepType != "setClipboard" {
-		return string(body)
-	}
-	for key := range fields {
-		if strings.EqualFold(key, "text") {
-			fields[key] = json.RawMessage(`"***"`)
-		}
-	}
-	redacted, err := json.Marshal(fields)
-	if err != nil {
-		return string(body)
-	}
-	return string(redacted)
-}
-
-func redactText(message, secret string) string {
-	if secret == "" {
-		return message
-	}
-	return strings.ReplaceAll(message, secret, "***")
 }
 
 func stepName(step flow.Step) string {

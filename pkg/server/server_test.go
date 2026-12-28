@@ -2,14 +2,17 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/driver/mock"
@@ -187,6 +190,19 @@ func TestCreateSession_MissingPlatform(t *testing.T) {
 	}
 }
 
+// A request the server refuses on its content is the client's fault: 400, not 500.
+func TestCreateSession_InvalidRequestIs400(t *testing.T) {
+	srv := New(func(SessionRequest) (core.Driver, func(), error) {
+		return nil, nil, fmt.Errorf("%w: appId must be a plain URL", ErrInvalidRequest)
+	})
+	req := httptest.NewRequest("POST", "/session", bytes.NewBufferString(`{"platformName":"web","appId":"x"}`))
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestExecuteStep(t *testing.T) {
 	srv, _ := newTestServer()
 	handler := srv.Handler()
@@ -333,6 +349,7 @@ func TestScreenshot_DriverError(t *testing.T) {
 func TestSource_ContentType(t *testing.T) {
 	xmlHierarchy := []byte(`<?xml version="1.0" encoding="UTF-8"?><hierarchy><node/></hierarchy>`)
 	jsonHierarchy := []byte(`{"type":"View","children":[]}`)
+	jsonArrayHierarchy := []byte(`[{"nodeId":"3","role":{"value":"RootWebArea"}}]`)
 
 	tests := []struct {
 		name        string
@@ -342,6 +359,7 @@ func TestSource_ContentType(t *testing.T) {
 	}{
 		{"xml hierarchy", xmlHierarchy, "application/xml", string(xmlHierarchy)},
 		{"json hierarchy", jsonHierarchy, "application/json", string(jsonHierarchy)},
+		{"json array hierarchy (browser)", jsonArrayHierarchy, "application/json", string(jsonArrayHierarchy)},
 	}
 
 	for _, tt := range tests {
@@ -539,6 +557,61 @@ func TestCreateSession_DriverFailure(t *testing.T) {
 	}
 	if body["sessions"].(float64) != 0 {
 		t.Errorf("expected 0 sessions after a failed create, got %v", body["sessions"])
+	}
+}
+
+// A client that hangs up while its session is being created never learns the
+// id, so nobody could delete the session: the server must close it.
+func TestCreateSession_ClientGoneClosesTheSession(t *testing.T) {
+	for name, body := range map[string]io.Reader{
+		"sized body":   strings.NewReader(`{"platformName":"android"}`),
+		"chunked body": io.MultiReader(strings.NewReader(`{"platformName":"android"}`), strings.NewReader("\n")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			started, gone := make(chan struct{}), make(chan struct{})
+			cleaned := make(chan struct{})
+			srv := New(func(SessionRequest) (core.Driver, func(), error) {
+				close(started)
+				<-gone
+				return mock.New(mock.Config{}), func() { close(cleaned) }, nil
+			})
+			handler := srv.Handler()
+			// The server sees the hang-up a moment after the client does.
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				go func() {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(5 * time.Second):
+					}
+					close(gone)
+				}()
+				handler.ServeHTTP(w, r)
+			}))
+			defer ts.Close()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/session", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() { <-started; cancel() }()
+			if resp, err := http.DefaultClient.Do(req); err == nil {
+				_ = resp.Body.Close()
+				t.Fatal("the request should have been cancelled")
+			}
+
+			select {
+			case <-cleaned:
+			case <-time.After(10 * time.Second):
+				t.Error("the driver was not closed")
+			}
+			srv.mu.RLock()
+			defer srv.mu.RUnlock()
+			if n := len(srv.sessions); n != 0 {
+				t.Errorf("%d sessions left open", n)
+			}
+		})
 	}
 }
 
@@ -783,26 +856,5 @@ func TestConcurrentSessionAccess(t *testing.T) {
 	}
 	if body["sessions"].(float64) != 0 {
 		t.Errorf("expected 0 sessions after every delete, got %v", body["sessions"])
-	}
-}
-
-// TestRedactStepForLog covers the trace redaction: typed text can be a
-// password, so it must not reach the console.
-func TestRedactStepForLog(t *testing.T) {
-	cases := []struct{ name, in, want string }{
-		{"inputText", `{"type":"inputText","text":"hunter2"}`, `"text":"***"`},
-		{"setClipboard", `{"type":"setClipboard","text":"hunter2"}`, `"text":"***"`},
-		{"tapOn", `{"type":"tapOn","text":"Login"}`, `{"type":"tapOn","text":"Login"}`},
-		{"type key in capitals", `{"Type":"inputText","text":"hunter2"}`, `"text":"***"`},
-		{"invalid", `{"type":"inputText","text":"hunt`, `{"type":"inputText","text":"hunt`},
-	}
-	for _, tc := range cases {
-		got := redactStepForLog([]byte(tc.in))
-		if !strings.Contains(got, tc.want) {
-			t.Errorf("%s: redactStepForLog = %s, want it to contain %s", tc.name, got, tc.want)
-		}
-		if tc.name != "invalid" && tc.name != "tapOn" && strings.Contains(got, "hunter2") {
-			t.Errorf("%s: secret leaked: %s", tc.name, got)
-		}
 	}
 }

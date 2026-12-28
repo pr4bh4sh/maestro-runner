@@ -134,6 +134,16 @@ func New(cfg Config) (*Driver, error) {
 		writeChromePref(dataDir)
 	}
 
+	// Any failure from here on must not leave the browser running: it would
+	// keep its profile locked, and the REST server lives on.
+	var browser *rod.Browser
+	ready := false
+	defer func() {
+		if !ready && (browser == nil || browser.Close() != nil) {
+			l.Kill()
+		}
+	}()
+
 	controlURL, err := l.Launch()
 	if err != nil {
 		return nil, fmt.Errorf("failed to launch browser: %w", err)
@@ -148,7 +158,7 @@ func New(cfg Config) (*Driver, error) {
 	calls := newBoundedClient(client)
 
 	// Connect with NoDefaultDevice so we control the viewport
-	browser := rod.New().Client(calls).NoDefaultDevice()
+	browser = rod.New().Client(calls).NoDefaultDevice()
 	if err := browser.Connect(); err != nil {
 		return nil, fmt.Errorf("failed to connect to browser: %w", err)
 	}
@@ -195,16 +205,26 @@ func New(cfg Config) (*Driver, error) {
 
 	// Navigate to initial URL if provided
 	if cfg.URL != "" {
-		if err := page.Navigate(cfg.URL); err != nil {
-			return nil, fmt.Errorf("failed to navigate to %s: %w", cfg.URL, err)
+		if err := d.openFirstPage(cfg.URL); err != nil {
+			return nil, err
 		}
-		page.MustWaitLoad()
-		p := page.Timeout(5 * time.Second)
-		_ = p.WaitDOMStable(300*time.Millisecond, 0)
-		d.network.waitForIdle(5*time.Second, 500*time.Millisecond)
 	}
 
+	ready = true
 	return d, nil
+}
+
+// openFirstPage opens the start URL and waits for it to load and settle.
+func (d *Driver) openFirstPage(url string) error {
+	if err := d.page.Navigate(url); err != nil {
+		return fmt.Errorf("failed to navigate to %s: %w", url, err)
+	}
+	if err := d.page.WaitLoad(); err != nil {
+		return fmt.Errorf("%s did not finish loading: %w", url, err)
+	}
+	_ = d.page.Timeout(5*time.Second).WaitDOMStable(300*time.Millisecond, 0)
+	d.network.waitForIdle(5*time.Second, 500*time.Millisecond)
+	return nil
 }
 
 // startDialogHandler starts a background goroutine to capture and auto-dismiss dialog events.

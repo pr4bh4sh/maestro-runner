@@ -164,12 +164,7 @@ MAESTRO_RUNNER_NO_UPDATE_CHECK=1 to skip the check; on CI the notice is not prin
 		},
 
 		// Driver settings
-		&cli.IntFlag{
-			Name:    "wait-for-idle-timeout",
-			Usage:   "Wait for device idle in ms (0 = disabled, default 200). On iOS WDA only 0 has an effect: it turns off the settle before each action",
-			Value:   200,
-			EnvVars: []string{"MAESTRO_WAIT_FOR_IDLE_TIMEOUT"},
-		},
+		waitForIdleTimeoutFlag(),
 		&cli.IntFlag{
 			Name:    "step-delay",
 			Usage:   "Pause between steps in ms (default 0 — no delay). For pacing demos or apps whose animations outrun assertions. Flows can override with stepDelay in their config.",
@@ -278,6 +273,17 @@ MAESTRO_RUNNER_NO_UPDATE_CHECK=1 to skip the check; on CI the notice is not prin
 		&cli.StringFlag{Name: "api-url", Hidden: true},
 	},
 	Action: runTest,
+}
+
+// waitForIdleTimeoutFlag is the flag, and the 200 ms default, that `test` and
+// `server` share.
+func waitForIdleTimeoutFlag() cli.Flag {
+	return &cli.IntFlag{
+		Name:    "wait-for-idle-timeout",
+		Usage:   "Wait for device idle in ms (0 = disabled, default 200). On iOS WDA only 0 has an effect: it turns off the settle before each action",
+		Value:   200,
+		EnvVars: []string{"MAESTRO_WAIT_FOR_IDLE_TIMEOUT"},
+	}
 }
 
 func parseArtifactMode(s string) executor.ArtifactMode {
