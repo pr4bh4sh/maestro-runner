@@ -172,8 +172,10 @@ func TestTapOnTextIndexCountsByPosition(t *testing.T) {
 	}
 }
 
-// scheduleScreen is the #306 screen: a "Schedule" label in a header, not
-// clickable, and lower down a clickable "Schedule" button.
+// scheduleScreen is the screen from
+// https://github.com/devicelab-dev/maestro-runner/issues/306:
+// a "Schedule" label in a header, not clickable, and lower down a clickable
+// "Schedule" button.
 const scheduleScreen = `<hierarchy rotation="0">
 <node index="0" text="" resource-id="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]" displayed="true" enabled="true">
 <node index="0" text="Schedule" resource-id="" class="android.widget.TextView" bounds="[40,200][400,280]" displayed="true" enabled="true"/>
@@ -183,7 +185,8 @@ const scheduleScreen = `<hierarchy rotation="0">
 
 // A written index 0 counts matches by position like any other index: the
 // first "Schedule" on screen is the label, and the agent's find-and-click,
-// which prefers the clickable button below it, is not asked (#306).
+// which prefers the clickable button below it, is not asked
+// (https://github.com/devicelab-dev/maestro-runner/issues/306).
 func TestTapOnTextIndexZeroCountsByPosition(t *testing.T) {
 	newDriver := func() (*Driver, *indexTapClient) {
 		c := &indexTapClient{splitClient: &splitClient{trackingClient: newTrackingClient(), snapshot: scheduleScreen, source: scheduleScreen}}

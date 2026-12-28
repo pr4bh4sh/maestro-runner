@@ -67,8 +67,10 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// with settle=true), so id taps don't fire mid-animation. The agent taps
 	// a match of its own choosing, clickable ones first, so a written index
 	// goes to the page-source lookup below, which counts matches by position
-	// (#260), index 0 included (#306). In a browser the page is asked over
-	// CDP, which reads the index itself; only a non-zero one leaves here.
+	// (#260), index 0 included
+	// (https://github.com/devicelab-dev/maestro-runner/issues/306).
+	// In a browser the page is asked over CDP, which reads the index itself;
+	// only a non-zero one leaves here.
 	indexByPosition := step.Selector.HasIndex()
 	if d.isBrowserMode() {
 		indexByPosition = step.Selector.HasNonZeroIndex()

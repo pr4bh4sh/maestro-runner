@@ -263,7 +263,8 @@ func (s *Selector) HasRelativeSelector() bool {
 // index changes how matches are counted: as in Maestro, clickable matches are
 // no longer preferred, a match that contains another match is dropped, and the
 // rest are counted by position on screen. A lookup that returns one match of
-// its own choosing cannot answer that, for index 0 either (#306).
+// its own choosing cannot answer that, for index 0 either
+// (https://github.com/devicelab-dev/maestro-runner/issues/306).
 func (s *Selector) HasIndex() bool {
 	return strings.TrimSpace(s.Index) != ""
 }
