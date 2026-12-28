@@ -55,6 +55,10 @@ make test
 go test -v ./...
 ```
 
+Tests that change an Android device are skipped unless `MAESTRO_TEST_DEVICE`
+names it, for example `MAESTRO_TEST_DEVICE=emulator-5554 go test ./pkg/device`.
+Never name a personal phone: they install and uninstall packages.
+
 ### 2) Run race detector
 
 ```sh
