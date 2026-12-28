@@ -67,7 +67,7 @@ curl -X POST http://localhost:9999/session \
 |-------|-------------|
 | `platformName` | Required: `android`, `ios` or `web` |
 | `deviceId` | Device serial or UDID. Left out, the server picks a connected device. Not used for `web` |
-| `appId` | Package name or bundle ID. For `web`, the URL to open. `${...}` in the URL is refused |
+| `appId` | Package name or bundle ID. For `web`, the URL to open. `${...}` in the URL is refused with 400 |
 | `driver` | Driver for this session. Left out, the server's `--driver` applies, then the platform default. Not used for `web` |
 
 | Platform | Drivers |
@@ -108,9 +108,11 @@ Not every YAML command works here. The server accepts:
 - Checks: `assertVisible`, `assertNotVisible`
 - App: `launchApp`, `stopApp`, `killApp`, `clearState`, `clearKeychain`, `setPermissions`, `resetPermissions`, `openLink`, `openBrowser`
 - Device: `setLocation`, `setOrientation`, `setDarkMode`, `setAirplaneMode`, `toggleAirplaneMode`, `openNotifications`, `acceptAlert`, `dismissAlert`
-- WebView: `evalWebViewScript`, `runWebViewScript`
+- WebView: `evalWebViewScript`
 - Browser: `evalBrowserScript`, `switchTab`, `closeTab`, `getConsoleLogs`, `clearConsoleLogs`, `assertNoJSErrors`, `mockNetwork`, `setNetworkConditions`
 - Other: `waitForAnimationToEnd`, `takeScreenshot`
+
+`runScript`, `evalScript`, `assertScreenshot`, `assertWithAI` and `runWebViewScript` run only in YAML flows; the server answers them with 400. `runWebViewScript` reads its file on the server machine, so send the script inline with `evalWebViewScript`.
 
 An accepted step can still fail when the session's driver does not support it. `sleep`, `assertTrue` and `assertCondition` are accepted too, but no driver runs them, so they always fail.
 

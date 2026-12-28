@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -34,6 +35,10 @@ type Server struct {
 	// It receives the session request and must return a driver + cleanup func.
 	CreateDriver func(req SessionRequest) (core.Driver, func(), error)
 }
+
+// ErrInvalidRequest marks a CreateDriver error caused by the request itself;
+// the server answers it with 400 instead of 500.
+var ErrInvalidRequest = errors.New("invalid request")
 
 // SessionRequest is the JSON body for POST /session.
 type SessionRequest struct {
@@ -129,10 +134,14 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 
 	driver, cleanup, err := s.CreateDriver(req)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, ErrorResponse{Error: "failed to create driver: " + err.Error()})
+		code := http.StatusInternalServerError
+		if errors.Is(err, ErrInvalidRequest) {
+			code = http.StatusBadRequest
+		}
+		writeJSON(w, code, ErrorResponse{Error: "failed to create driver: " + err.Error()})
 		serverTracef(
 			"server request worker=%s method=%s path=%s status=%d duration_ms=%d error=%q platform=%s deviceId=%s",
-			serverWorkerID(), r.Method, r.URL.Path, http.StatusInternalServerError,
+			serverWorkerID(), r.Method, r.URL.Path, code,
 			time.Since(started).Milliseconds(), err.Error(), req.PlatformName, req.DeviceID,
 		)
 		return

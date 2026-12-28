@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -186,6 +187,19 @@ func TestCreateSession_MissingPlatform(t *testing.T) {
 	handler.ServeHTTP(w, req)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d", w.Code)
+	}
+}
+
+// A request the server refuses on its content is the client's fault: 400, not 500.
+func TestCreateSession_InvalidRequestIs400(t *testing.T) {
+	srv := New(func(SessionRequest) (core.Driver, func(), error) {
+		return nil, nil, fmt.Errorf("%w: appId must be a plain URL", ErrInvalidRequest)
+	})
+	req := httptest.NewRequest("POST", "/session", bytes.NewBufferString(`{"platformName":"web","appId":"x"}`))
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
 	}
 }
 

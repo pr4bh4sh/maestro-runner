@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -111,7 +112,7 @@ func TestServerSessionConfig_WaitForIdleTimeout(t *testing.T) {
 // URL that the client chose.
 func TestServerSession_RefusesExpressionInWebURL(t *testing.T) {
 	cfg, _, err := openSession(t, server.SessionRequest{PlatformName: "web", AppID: "http://example.test/?k=${HOME}"}, "server")
-	if err == nil || !strings.Contains(err.Error(), "${") {
+	if !errors.Is(err, server.ErrInvalidRequest) || !strings.Contains(err.Error(), "${") {
 		t.Errorf("err = %v, want a refusal of ${...}", err)
 	}
 	if cfg != nil {

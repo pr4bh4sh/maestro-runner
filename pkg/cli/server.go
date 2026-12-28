@@ -105,7 +105,7 @@ func newSessionDriverFactory(c *cli.Context, create func(*RunConfig) (core.Drive
 		// CreateWebDriver expands ${...} with the runner's environment. From a
 		// request, that would send the environment to a URL the client chose.
 		if cfg.Platform == "web" && strings.Contains(cfg.AppID, "${") {
-			return nil, nil, fmt.Errorf("appId must be a plain URL: ${...} is not expanded in server sessions")
+			return nil, nil, fmt.Errorf("%w: appId must be a plain URL: ${...} is not expanded in server sessions", server.ErrInvalidRequest)
 		}
 
 		driver, cleanup, err := create(cfg)
