@@ -785,3 +785,23 @@ func TestConcurrentSessionAccess(t *testing.T) {
 		t.Errorf("expected 0 sessions after every delete, got %v", body["sessions"])
 	}
 }
+
+// TestRedactStepForLog covers the trace redaction: typed text can be a
+// password, so it must not reach the console.
+func TestRedactStepForLog(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"inputText", `{"type":"inputText","text":"hunter2"}`, `"text":"***"`},
+		{"setClipboard", `{"type":"setClipboard","text":"hunter2"}`, `"text":"***"`},
+		{"tapOn", `{"type":"tapOn","text":"Login"}`, `{"type":"tapOn","text":"Login"}`},
+		{"invalid", `{"type":"inputText","text":"hunt`, `{"type":"inputText","text":"hunt`},
+	}
+	for _, tc := range cases {
+		got := redactStepForLog([]byte(tc.in))
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("%s: redactStepForLog = %s, want it to contain %s", tc.name, got, tc.want)
+		}
+		if tc.name != "invalid" && tc.name != "tapOn" && strings.Contains(got, "hunter2") {
+			t.Errorf("%s: secret leaked: %s", tc.name, got)
+		}
+	}
+}

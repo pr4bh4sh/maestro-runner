@@ -147,6 +147,8 @@ maestro-runner server --port 8080                    # Custom port
 maestro-runner --platform android server             # Pre-select platform
 ```
 
+The server listens on `127.0.0.1` only by default. To accept clients on other machines, pass `--host 0.0.0.0` (or set `MAESTRO_SERVER_HOST`); the server has no authentication, so only do that on a network you trust.
+
 **Endpoints:**
 
 | Method | Path | Description |

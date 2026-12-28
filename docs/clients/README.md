@@ -26,6 +26,8 @@ Every client call maps to a session endpoint (`POST /session`, `POST /session/{i
 maestro-runner server --port 9999
 ```
 
+The server listens on `127.0.0.1` only by default. To accept clients on other machines, pass `--host 0.0.0.0` (or set `MAESTRO_SERVER_HOST`); the server has no authentication, so only do that on a network you trust.
+
 ## Common setup
 
 Both clients share the same environment variables:
