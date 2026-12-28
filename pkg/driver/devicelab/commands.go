@@ -1759,7 +1759,8 @@ func (d *Driver) hideKeyboardWith(name string, send func() error) *core.CommandR
 }
 
 var (
-	imeClientPid = regexp.MustCompile(`mCurClient=ClientState\{[^}]*mPid=(\d+)`)
+	// Android 14 prints "mPid=4242", Android 13 "pid=4242".
+	imeClientPid = regexp.MustCompile(`mCurClient=ClientState\{[^}]*\b(?:mPid|pid)=(\d+)`)
 	focusWindow  = regexp.MustCompile(`mCurrentFocus=Window\{\S+ u\d+ ([^/\s}]+)(/?)`)
 )
 
@@ -1789,15 +1790,36 @@ func (d *Driver) imeFocus() (focused, otherApp bool) {
 	if i := strings.IndexAny(client, ":\x00"); i >= 0 {
 		client = client[:i] // "com.app:remote" runs in com.app
 	}
-	win, err := d.device.Shell("dumpsys window | grep mCurrentFocus")
-	if err != nil {
+	pkg, activity := d.focusedWindow()
+	if client == "" || pkg == "" {
 		return false, false
 	}
-	f := focusWindow.FindStringSubmatch(win)
-	if client == "" || f == nil {
-		return false, false
+	return pkg == client, pkg != client && activity
+}
+
+// focusedWindow reads the package of the window that has focus now, and
+// whether its title names an activity ("pkg/Activity"). A plain `dumpsys
+// window` opens with the state saved at the last ANR, whose focus line names
+// the app that hung, so only the sections holding the current state are read:
+// "displays" on Android 10 and later, "windows" before that. Empty when it
+// cannot be read.
+func (d *Driver) focusedWindow() (pkg string, activity bool) {
+	for _, section := range []string{"displays", "windows"} {
+		out, err := d.device.Shell("dumpsys window " + section + " | grep mCurrentFocus")
+		if err != nil {
+			continue
+		}
+		if f := focusWindow.FindStringSubmatch(out); f != nil {
+			return f[1], f[2] == "/"
+		}
 	}
-	return f[1] == client, f[1] != client && f[2] == "/"
+	return "", false
+}
+
+// focusedWindowPackage is focusedWindow's package alone.
+func (d *Driver) focusedWindowPackage() string {
+	pkg, _ := d.focusedWindow()
+	return pkg
 }
 
 // waitKeyboardHidden waits for the keyboard's close animation (~300ms).
@@ -1973,6 +1995,16 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	var hanging *core.ElementInfo
 	hangingScrolls := 0
 
+	// The app the step scrolls in. If that app goes away and the home screen
+	// comes up (a crash, a Back too many), the scrolls would go to the
+	// launcher until the step's time ran out. The front app is only trusted
+	// once it has been read twice: right after a launch or a tap that opens
+	// another app, the one in front is still the previous one.
+	scrollsIn, seenTwice := "", false
+	if d.device != nil {
+		scrollsIn = d.focusedWindowPackage()
+	}
+
 	for i := 0; i < maxScrolls && time.Now().Before(deadline); i++ {
 		wasHanging := hanging
 		hanging = nil
@@ -2046,6 +2078,19 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 			}
 		}
 
+		// An unreadable focus (between two windows) answers "" and is not a change.
+		if d.device != nil && i > 0 {
+			switch now := d.focusedWindowPackage(); {
+			case now == "":
+			case now == scrollsIn:
+				seenTwice = true
+			case seenTwice && now == d.homePackage():
+				return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found: %s left the screen after %d scrolls and the home screen (%s) is in front, so scrolling stopped", scrollsIn, i, now))
+			default:
+				scrollsIn, seenTwice = now, false
+			}
+		}
+
 		scrollErr := error(nil)
 		if container != nil {
 			scrollErr = d.performScrollInRect(direction, *container, step.Engine, 0.3, scrollMs)
@@ -2071,6 +2116,21 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 		return errorResult(fmt.Errorf("element not found"), core.ScrollTimeoutMessage(step.Element.Describe(), direction, timeout))
 	}
 	return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found after %d scrolls", maxScrolls))
+}
+
+// homePackage names the app that answers the Home key, or "" when it cannot
+// be read. The last line of the answer is "package/activity".
+func (d *Driver) homePackage() string {
+	out, err := d.device.Shell("cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN")
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	pkg, _, ok := strings.Cut(strings.TrimSpace(lines[len(lines)-1]), "/")
+	if !ok {
+		return ""
+	}
+	return pkg
 }
 
 // scrollSurfaceSignature reduces the current page source to a key for
