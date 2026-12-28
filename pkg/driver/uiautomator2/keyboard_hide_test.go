@@ -180,6 +180,58 @@ func TestHideKeyboard_Appium404KeyboardVisible_SendsBack(t *testing.T) {
 	}
 }
 
+// An explicit strategy uses only that one mechanism, and fails when the
+// keyboard stays open.
+func TestHideKeyboard_Strategy(t *testing.T) {
+	const esc, back = "input keyevent 111", "input keyevent 4"
+	for name, tc := range map[string]struct {
+		strategy string
+		closesOn string // "appium" or a key command; empty never closes
+		hidden   bool
+		wantOK   bool
+		wantSent string // everything sent to close the keyboard
+		wantMsg  string
+	}{
+		"appium":                 {strategy: "appium", closesOn: "appium", wantOK: true, wantSent: "appium", wantMsg: "via Appium"},
+		"appium, keyboard stays": {strategy: "appium", closesOn: back, wantSent: "appium", wantMsg: "Appium endpoint failed"},
+		"escape":                 {strategy: "escape", closesOn: esc, wantOK: true, wantSent: esc, wantMsg: "via KEYCODE_ESCAPE"},
+		"esc, any case":          {strategy: " ESC ", closesOn: esc, wantOK: true, wantSent: esc, wantMsg: "via KEYCODE_ESCAPE"},
+		"escape, keyboard stays": {strategy: "escape", closesOn: back, wantSent: esc, wantMsg: "KEYCODE_ESCAPE failed"},
+		"back":                   {strategy: "back", closesOn: back, wantOK: true, wantSent: back, wantMsg: "via BACK"},
+		"back, keyboard stays":   {strategy: "back", closesOn: esc, wantSent: back, wantMsg: "BACK key failed"},
+		"unknown":                {strategy: "swipe", closesOn: back, wantMsg: `Unknown hideKeyboard strategy: "swipe"`},
+		"back, no keyboard":      {strategy: "back", hidden: true, wantOK: true, wantMsg: "Keyboard not visible"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel() // a keyboard that stays open takes the full wait
+			client := &MockUIA2Client{}
+			var sent []string
+			shell := &closureShell{fn: func(cmd string) (string, error) {
+				if strings.HasPrefix(cmd, "input keyevent") {
+					sent = append(sent, cmd)
+					return "", nil
+				}
+				if tc.hidden || (tc.closesOn == "appium" && client.hideKeyboardCalls > 0) || (len(sent) > 0 && sent[0] == tc.closesOn) {
+					return kbHiddenDumpsys, nil
+				}
+				return kbShownDumpsys, nil
+			}}
+			d := New(client, &core.PlatformInfo{ScreenWidth: 1080, ScreenHeight: 2400}, shell)
+
+			res := d.Execute(&flow.HideKeyboardStep{Strategy: tc.strategy})
+			if res.Success != tc.wantOK || !strings.Contains(res.Message, tc.wantMsg) {
+				t.Errorf("success=%v message %q, want %v and %q", res.Success, res.Message, tc.wantOK, tc.wantMsg)
+			}
+			for range client.hideKeyboardCalls {
+				sent = append(sent, "appium")
+			}
+			if got := strings.Join(sent, ", "); got != tc.wantSent || len(client.pressKeyCalls) != 0 {
+				t.Errorf("sent %q and keys %v, want only %q", got, client.pressKeyCalls, tc.wantSent)
+			}
+		})
+	}
+}
+
 // Extended orientations write user_rotation and then wait for `dumpsys
 // display` to report the rotation, so the next hierarchy read is not taken
 // mid-turn. Here the display turns on the second look.

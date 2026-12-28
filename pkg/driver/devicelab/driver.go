@@ -621,6 +621,10 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 		result = d.eraseText(s)
 	case *flow.HideKeyboardStep:
 		result = d.hideKeyboard(s)
+	case *flow.IsKeyboardVisibleStep:
+		visible := d.isKeyboardVisible()
+		result = successResult(fmt.Sprintf("%t", visible), nil)
+		result.Data = visible
 	case *flow.InputRandomStep:
 		result = d.inputRandom(s)
 
