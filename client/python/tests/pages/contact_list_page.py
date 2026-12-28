@@ -19,7 +19,9 @@ class ContactListPage(BasePage):
         return result
 
     def open_create_contact(self) -> EditContactPage:
-
+        # Contacts shows the button before its bottom bar, lower on the
+        # screen, and a tap there is usually lost (#57).
+        self.client.assert_visible(id="com.google.android.contacts:id/bottom_nav", timeout_ms=10000)
         self.client.tap(text="Create contact|Add contact|New contact")
         self.wait_for_animation()
         return EditContactPage(self.client)

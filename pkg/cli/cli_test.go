@@ -626,7 +626,7 @@ func TestHierarchyCommand_WithDevice(t *testing.T) {
 
 	// A non-existent device must now surface an error (the command no longer
 	// swallows failures and exits 0).
-	err := app.Run([]string{"test-app", "--device", "emulator-5554", "hierarchy"})
+	err := app.Run([]string{"test-app", "--device", "no-such-device", "hierarchy"})
 	if err == nil {
 		t.Error("expected an error for a non-existent device, got nil")
 	}

@@ -60,15 +60,20 @@ cd ~/.android/avd
 [ -d ci35.avd ] || {
   cp -r Pixel_9a_1.avd ci35.avd && cp Pixel_9a_1.ini ci35.ini
   sed -i '' 's|image.sysdir.1=.*|image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/|' ci35.avd/config.ini
-  sed -i '' 's|^avd.ini.displayname=.*|avd.ini.displayname=ci35|' ci35.ini
   # The copy carries the source AVD's userdata disk: its installed apps come along too.
   # find, not a glob: zsh aborts the whole command on an unmatched pattern.
   find ci35.avd -maxdepth 1 \( -name '*.img' -o -name '*.qcow2' \) -delete
 }
+[ -f ci35.ini ] || cp Pixel_9a_1.ini ci35.ini
+# The copied files still name the source AVD, so `-avd ci35` would boot that one.
+# Runs every time: it also repairs a ci35 made before these lines existed.
+sed -i '' -e "s|^path=.*|path=$HOME/.android/avd/ci35.avd|" -e 's|^path.rel=.*|path.rel=avd/ci35.avd|' ci35.ini
+sed -i '' -e 's|^AvdId=.*|AvdId=ci35|' -e 's|^avd.ini.displayname=.*|avd.ini.displayname=ci35|' ci35.avd/config.ini
 ```
 
-`ci35` is reused across runs — if it exists, leave it alone. Re-copying it every time throws away
-the installed drivers and settings. To rebuild, `adb emu kill` first, then `rm -rf ci35.avd ci35.ini`.
+`ci35` is reused across runs — if it exists, leave it alone: step 3 wipes its data on every start,
+so there is nothing to gain from copying it again. To rebuild it anyway, `adb emu kill` first, then
+`rm -rf ci35.avd ci35.ini`.
 
 `avdmanager create` is not used: it answers a hardware-profile prompt and exits 1 when stdin isn't
 an interactive TTY, leaving no AVD. Any API 35 AVD works as the source; only `image.sysdir.1`
@@ -76,7 +81,8 @@ matters. Deleting the image files on a *new* copy is what makes it a clean facto
 otherwise the source AVD's packages make the next `adb install` fail with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
 
-**Done when:** `emulator -list-avds` lists `ci35` and its `config.ini` names the `google_apis` image.
+**Done when:** `emulator -list-avds` lists `ci35`, both `path` lines in `ci35.ini` end in `ci35.avd`,
+and `ci35.avd/config.ini` names the `google_apis` image and has `AvdId=ci35`.
 
 ### 3. Start it fresh, with the window open
 
@@ -84,14 +90,22 @@ otherwise the source AVD's packages make the next `adb install` fail with
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 adb devices | grep -q '^emulator-[0-9]*' \
-  || nohup emulator -avd ci35 -no-boot-anim -no-snapshot-load \
+  || nohup emulator -avd ci35 -wipe-data -no-boot-anim -no-snapshot-load \
        -netdelay none -netspeed full -gpu swiftshader_indirect \
        > /tmp/emulator-ci35.log 2>&1 &
 ```
 
-`-no-snapshot-load` is what makes the reused AVD boot fresh — previous session state is not
-restored, so runs stay comparable. Keep the window visible: it is opened on purpose, so a run can
-be watched and a stuck screen read directly instead of inferred from a timeout.
+Always start with `-wipe-data`. It resets the AVD's user data to the factory image, so contacts,
+apps and settings left by earlier runs are gone. Without it, every add-contact run leaves another
+contact behind, and the contact list a flow sees grows from run to run. `-no-snapshot-load` keeps
+the previous session's state from being restored. The wipe also removes the drivers and the
+settings below, so steps 4 to 6 run after every start.
+
+An emulator that is already running is used as it is, with no wipe. To get a clean one, stop it
+with `adb -s "$SERIAL" emu kill` and run this step again.
+
+Keep the window visible: it is opened on purpose, so a run can be watched and a stuck screen read
+directly instead of inferred from a timeout.
 
 **Done when:** the emulator window is on screen and the log reports `Boot completed`.
 
@@ -101,6 +115,9 @@ be watched and a stuck screen read directly instead of inferred from a timeout.
 adb start-server >/dev/null 2>&1
 SERIAL=$(adb devices | awk '/emulator-[0-9]+[[:space:]]+device/{print $1; exit}')
 until [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 5; done
+# Check the image before changing any settings: this may be another AVD.
+IMAGE=$(adb -s "$SERIAL" shell 'echo $(getprop ro.build.version.sdk) $(getprop ro.build.type)' | tr -d '\r')
+[ "$IMAGE" = "35 userdebug" ] || { echo "$SERIAL runs '$IMAGE', not the google_apis API 35 image: stop"; exit 1; }
 for s in window_animation_scale transition_animation_scale animator_duration_scale; do
   adb -s "$SERIAL" shell settings put global "$s" 0
 done
@@ -111,8 +128,16 @@ The serial is whatever port the emulator lands on — never assume `5554`; it is
 previous emulator exits. Animations are disabled because CI sets `disable-animations: true`, and
 a leftover transition makes `waitForAnimationToEnd` and tap timing behave differently.
 
-**Done when:** `sys.boot_completed` is `1` and the three scales read `0`. The serial is now the
-`MAESTRO_DEVICE_ID` for every device command that follows.
+The `google_apis` API 35 image is a `userdebug` build; the `google_apis_playstore*` ones are `user`.
+
+**Done when:** `sys.boot_completed` is `1`, the image check passes, the three scales read `0`, and
+a newly started emulator has no contacts:
+
+```sh
+adb -s "$SERIAL" shell content query --uri content://com.android.contacts/raw_contacts --projection _id | grep -c '^Row'   # 0
+```
+
+The serial is now the `MAESTRO_DEVICE_ID` for every device command that follows.
 
 ### 5. Dock the QWERTY keyboard
 
