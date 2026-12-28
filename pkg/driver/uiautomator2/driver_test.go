@@ -801,6 +801,14 @@ func TestWaitForAnimationToEnd_HonoursTimeout(t *testing.T) {
 	}
 }
 
+func TestWaitForAnimationToEnd_ReportsCaptureError(t *testing.T) {
+	client := &MockUIA2Client{screenshotErr: errors.New("screenshot blocked")}
+	res := New(client, nil, nil).waitForAnimationToEnd(&flow.WaitForAnimationToEndStep{BaseStep: flow.BaseStep{TimeoutMs: 100}})
+	if res.Success || !errors.Is(res.Error, client.screenshotErr) || !strings.Contains(res.Message, "screenshot blocked") {
+		t.Errorf("success=%v error %v, message %q; want a failure that names the capture error", res.Success, res.Error, res.Message)
+	}
+}
+
 // encodeTinyPNG produces a small solid-fill PNG. Used to drive the
 // screenshot-comparison animation loop deterministically.
 func encodeTinyPNG(t *testing.T, w, h int, gray byte) []byte {
