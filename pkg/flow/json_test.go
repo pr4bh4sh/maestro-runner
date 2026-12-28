@@ -298,8 +298,6 @@ func TestUnmarshalStep_ClientPayloads(t *testing.T) {
 		{`{"type":"resetPermissions","label":"L"}`, &ResetPermissionsStep{BaseStep: base(StepResetPermissions)}},
 		{`{"type":"evalWebViewScript","script":"return document.title","output":"title","label":"L"}`,
 			&EvalWebViewScriptStep{BaseStep: base(StepEvalWebViewScript), Script: "return document.title", Output: "title"}},
-		{`{"type":"runWebViewScript","file":"scripts/a.js","env":{"USER":"ann"},"output":"out","label":"L"}`,
-			&RunWebViewScriptStep{BaseStep: base(StepRunWebViewScript), File: "scripts/a.js", Env: map[string]string{"USER": "ann"}, Output: "out"}},
 		{`{"type":"evalBrowserScript","script":"return 1","output":"one","label":"L"}`,
 			&EvalBrowserScriptStep{BaseStep: base(StepEvalBrowserScript), Script: "return 1", Output: "one"}},
 		{`{"type":"switchTab","tabLabel":"docs","label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), TabLabel: "docs"}},
@@ -375,6 +373,7 @@ func TestUnmarshalStep_YAMLOnlyStepTypes(t *testing.T) {
 		`{"type":"evalScript","script":"output.a = 1"}`,
 		`{"type":"assertScreenshot","path":"home","cropOn":"Card","thresholdPercentage":95}`,
 		`{"type":"assertWithAI","assertion":"the cart is empty"}`,
+		`{"type":"runWebViewScript","file":"/etc/hosts"}`,
 	} {
 		step, err := UnmarshalStep([]byte(payload))
 		if err == nil {

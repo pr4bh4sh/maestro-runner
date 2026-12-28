@@ -334,8 +334,6 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 		return decodeInto(data, &ResetPermissionsStep{})
 	case StepEvalWebViewScript:
 		return decodeInto(data, &EvalWebViewScriptStep{})
-	case StepRunWebViewScript:
-		return decodeInto(data, &RunWebViewScriptStep{})
 	case StepEvalBrowserScript:
 		return decodeInto(data, &EvalBrowserScriptStep{})
 	case StepSwitchTab:
@@ -355,7 +353,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	// Only the YAML executor runs these: drivers have no script engine or AI
 	// check, and pass assertScreenshot without comparing any image.
-	case StepRunScript, StepEvalScript, StepAssertScreenshot, StepAssertWithAI:
+	// runWebViewScript reads its file on the server machine, which a network
+	// caller must not be able to name; evalWebViewScript sends a script inline.
+	case StepRunScript, StepEvalScript, StepAssertScreenshot, StepAssertWithAI, StepRunWebViewScript:
 		return nil, fmt.Errorf("unsupported step type: %s (it runs only in a YAML flow)", stepType)
 
 	default:
