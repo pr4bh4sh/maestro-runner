@@ -67,6 +67,9 @@ func TestFindBrowserUIOnce(t *testing.T) {
 		{flow.Selector{Text: "Example Domain"}, false, 0},
 		{flow.Selector{CSS: "#url_bar"}, false, 0},
 		{flow.Selector{Text: "Nowhere"}, false, 0},
+		// A written index 0 is still the browser's UI; a non-zero one is the page's.
+		{flow.Selector{ID: "com.android.chrome:id/url_bar", Index: "0"}, true, 110},
+		{flow.Selector{ID: "com.android.chrome:id/url_bar", Index: "1"}, false, 0},
 		{flow.Selector{ID: "menu_button"}, true, 110},
 		// The frame around the page is not the browser's UI: its centre is the page.
 		{flow.Selector{ID: "content"}, false, 0},
@@ -153,6 +156,20 @@ func TestTapOn_BrowserMode_TapsBrowserUI(t *testing.T) {
 	}
 	if client.mockDeviceLabClient.findClickCalls != 0 {
 		t.Error("used the app's find-and-click in browser mode")
+	}
+}
+
+// index 0 on the address bar taps it too: in browser mode index 0 does not
+// leave the browser's UI for the native position count.
+func TestTapOn_BrowserMode_IndexZeroTapsBrowserUI(t *testing.T) {
+	d, client := browserTapDriver()
+
+	step := &flow.TapOnStep{Selector: flow.Selector{ID: "com.android.chrome:id/url_bar", Index: "0"}, BaseStep: flow.BaseStep{TimeoutMs: 3000}}
+	if res := d.tapOnBrowserWith(step, notOnPage); !res.Success {
+		t.Fatalf("tap on the address bar with index 0: %v", res.Error)
+	}
+	if len(client.clicks) != 1 || client.clicks[0] != [2]int{475, 170} {
+		t.Errorf("clicks = %v, want one at the address bar's centre (475,170)", client.clicks)
 	}
 }
 

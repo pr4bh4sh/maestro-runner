@@ -88,6 +88,9 @@ type AnimationSettleResult struct {
 	Elapsed time.Duration
 	// Diffs holds the per-iteration differing-pixel fractions (diagnostics).
 	Diffs []float64
+	// Err is the last capture error when captures failed so often that no two
+	// screenshots were ever compared (Diffs is empty). Nil otherwise.
+	Err error
 }
 
 // WaitForScreenStatic polls two consecutive screenshots (separated by sleep)
@@ -95,6 +98,8 @@ type AnimationSettleResult struct {
 // threshold, or until timeout elapses. Screenshot capture failures are treated
 // as transient: the iteration is retried after retryInterval rather than
 // aborting the wait, so a flaky capture doesn't fail a still-animating screen.
+// When no comparison was possible at all, the result carries the last capture
+// error in Err.
 //
 // It is the single implementation behind every screenshot-based driver's
 // waitForAnimationToEnd step (uiautomator2, wda, devicelab, appium), so the
@@ -109,17 +114,20 @@ func WaitForScreenStatic(
 	start := time.Now()
 	deadline := start.Add(timeout)
 	var diffs []float64
+	var lastErr error
 	i := 0
 	for time.Now().Before(deadline) {
 		i++
 		prev, err := screenshot()
 		if err != nil {
+			lastErr = err
 			time.Sleep(retryInterval)
 			continue
 		}
 		time.Sleep(sleep)
 		curr, err := screenshot()
 		if err != nil {
+			lastErr = err
 			time.Sleep(retryInterval)
 			continue
 		}
@@ -135,11 +143,15 @@ func WaitForScreenStatic(
 		}
 		time.Sleep(retryInterval)
 	}
+	if len(diffs) > 0 {
+		lastErr = nil // the screen was seen, and it kept moving
+	}
 	return AnimationSettleResult{
 		Settled:    false,
 		Iterations: i,
 		Elapsed:    time.Since(start),
 		Diffs:      diffs,
+		Err:        lastErr,
 	}
 }
 

@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -55,5 +56,22 @@ func TestExecuteWait_ContextCancellationStopsEarly(t *testing.T) {
 	}
 	if elapsed > time.Second {
 		t.Errorf("cancelled wait took %v, expected to stop promptly", elapsed)
+	}
+}
+
+// An interrupted wait or sleep reports the time that passed, not the time it
+// was asked to wait.
+func TestInterruptedWaitReportsElapsedTime(t *testing.T) {
+	for _, step := range []flow.Step{&flow.WaitStep{DurationMs: 20000}, &flow.SleepStep{DurationMs: 20000}} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+		res := (&FlowRunner{ctx: ctx}).runNestedStep(step)
+		cancel()
+		var ms int
+		if _, err := fmt.Sscanf(res.Message, "wait interrupted after %dms", &ms); err != nil {
+			t.Fatalf("%T: message %q: %v", step, res.Message, err)
+		}
+		if ms < 25 || ms > 5000 {
+			t.Errorf("%T: message %q, want about 30ms", step, res.Message)
+		}
 	}
 }

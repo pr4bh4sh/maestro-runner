@@ -4283,9 +4283,12 @@ func TestWaitForAnimationToEndErrorPath(t *testing.T) {
 	defer server.Close()
 	driver := createTestDriver(server)
 
-	// Should not error even when screenshot fails
+	// No screenshot can be read: the step fails and says why.
 	step := &flow.WaitForAnimationToEndStep{BaseStep: flow.BaseStep{TimeoutMs: 100}}
-	driver.waitForAnimationToEnd(step)
+	res := driver.waitForAnimationToEnd(step)
+	if res.Success || res.Error == nil || !strings.Contains(res.Message, res.Error.Error()) {
+		t.Errorf("success=%v error %v, message %q; want a failure that names the capture error", res.Success, res.Error, res.Message)
+	}
 }
 
 // TestTapOnWithID tests tapOn with ID selector
