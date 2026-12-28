@@ -41,6 +41,7 @@ var errConnectionDead = fmt.Errorf("CDP connection dead")
 type webViewManager struct {
 	mu         sync.RWMutex
 	browser    *rod.Browser
+	dialer     *unixDialer // browser's connection
 	page       *rod.Page
 	cdpType    string // "webview"
 	socketPath string // local forwarded socket path
@@ -60,6 +61,7 @@ type webViewManager struct {
 	// don't compete with finds/network events on the main connection. Opened
 	// lazily on the same forwarded socket; closed on disconnect.
 	evalBrowser *rod.Browser
+	evalDialer  *unixDialer
 	evalPageRef *rod.Page
 
 	// helperBroken records that the window.__maestro JS helper failed to inject
@@ -185,8 +187,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	pages, err := browser.Timeout(cdpSetupTimeout).Pages()
 	if err != nil || len(pages) == 0 {
 		logger.Info("[cdp:6-browser] no pages found in WebView (err=%v)", err)
-		closeBrowser(browser)
-		dialer.close()
+		closeBrowser(browser, dialer)
 		_ = m.forwarder.RemoveSocketForward(socketPath)
 		_ = os.Remove(socketPath)
 		return fmt.Errorf("no pages found in WebView")
@@ -205,7 +206,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	// the socket deadline.
 	pageInfo, err := page.Timeout(cdpSetupTimeout).Info()
 	if err != nil && cdpSessionDead(err) {
-		closeBrowser(browser)
+		closeBrowser(browser, dialer)
 		return fail("[cdp:6-browser] reading the page failed: %v", fmt.Errorf("failed to read WebView page: %w", err))
 	}
 	pageURL := ""
@@ -218,7 +219,7 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	logger.Info("[cdp:7-ready] injecting JS helper into WebView")
 	if _, err := page.Timeout(cdpSetupTimeout).EvalOnNewDocument(webViewJSHelper); err != nil {
 		if cdpSessionDead(err) {
-			closeBrowser(browser)
+			closeBrowser(browser, dialer)
 			return fail("[cdp:7-ready] injecting the JS helper failed: %v", fmt.Errorf("failed to set up WebView: %w", err))
 		}
 		logger.Warn("[cdp:7-ready] failed to inject JS helper for future navigations: %v", err)
@@ -226,21 +227,25 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	m.helperBroken = false
 	if _, err := page.Timeout(cdpSetupTimeout).Evaluate(rod.Eval(webViewJSHelper)); err != nil {
 		if cdpSessionDead(err) {
-			closeBrowser(browser)
+			closeBrowser(browser, dialer)
 			return fail("[cdp:7-ready] injecting the JS helper failed: %v", fmt.Errorf("failed to set up WebView: %w", err))
 		}
 		logger.Info("[cdp:7-ready] failed to inject JS helper into current page: %v — will not re-inject", err)
 		m.helperBroken = true
 	}
+
+	// Enable network idle tracking for WebView navigations
+	if err := m.setupNetworkTracking(page); cdpSessionDead(err) {
+		closeBrowser(browser, dialer)
+		return fail("[cdp:7-ready] enabling network tracking failed: %v", fmt.Errorf("failed to set up WebView: %w", err))
+	}
 	dialer.clearDeadline()
 
 	m.browser = browser
+	m.dialer = dialer
 	m.page = page
 	m.cdpType = cdpType
 	m.socketPath = socketPath
-
-	// Enable network idle tracking for WebView navigations
-	m.setupNetworkTracking(page)
 
 	logger.Info("[cdp:7-ready] WebView CDP connection ready — type=%s socket=%s page=%s", cdpType, cdpInfo.Socket, pageURL)
 	return nil
@@ -320,23 +325,26 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 		return nil, fmt.Errorf("no forwarded socket for eval connection")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), cdpAttachTimeout)
 	defer cancel()
 	evalDialer := &unixDialer{socketPath: socketPath}
 	ws := &cdp.WebSocket{Dialer: evalDialer}
 	if err := ws.Connect(ctx, "ws://localhost/devtools/browser", nil); err != nil {
 		return nil, fmt.Errorf("eval connection: %w", err)
 	}
-	evalDialer.clearDeadline()
+	// The dial's deadline stays on the socket until the connection is set up: a
+	// DevTools end that went silent held browser.Connect() for good.
 	browser := rod.New().Client(cdp.New().Start(ws)).NoDefaultDevice()
 	if err := browser.Connect(); err != nil {
+		evalDialer.close()
 		return nil, fmt.Errorf("eval browser connect: %w", err)
 	}
 	pages, err := browser.Timeout(10 * time.Second).Pages()
 	if err != nil || len(pages) == 0 {
-		closeBrowser(browser)
+		closeBrowser(browser, evalDialer)
 		return nil, fmt.Errorf("eval connection: no pages")
 	}
+	evalDialer.clearDeadline()
 	// pages came off a browser clone carrying a 10s timeout context, and the page
 	// inherits it — so every eval on the cached page would start "context deadline
 	// exceeded" once 10s have elapsed since the connection opened (fills early in
@@ -351,13 +359,14 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 	if m.evalPageRef != nil || m.socketPath != socketPath {
 		existing := m.evalPageRef
 		m.mu.Unlock()
-		closeBrowser(browser)
+		closeBrowser(browser, evalDialer)
 		if existing != nil {
 			return existing, nil
 		}
 		return nil, fmt.Errorf("eval connection stale")
 	}
 	m.evalBrowser = browser
+	m.evalDialer = evalDialer
 	m.evalPageRef = page
 	m.mu.Unlock()
 	logger.Info("[cdp:iframe] opened dedicated eval connection")
@@ -367,7 +376,7 @@ func (m *webViewManager) evalPage() (*rod.Page, error) {
 // closeEvalConnection tears down the dedicated eval connection.
 func (m *webViewManager) closeEvalConnection() {
 	if m.evalBrowser != nil {
-		closeBrowser(m.evalBrowser)
+		closeBrowser(m.evalBrowser, m.evalDialer)
 		m.evalBrowser = nil
 	}
 	m.evalPageRef = nil
@@ -989,7 +998,7 @@ func (m *webViewManager) connectBrowserViaHTTP(cdpInfo *core.CDPInfo, cdpType st
 
 	// Step 6: Connect WebSocket to PAGE-level endpoint (not browser level)
 	// Chrome on Android doesn't support Target.* commands at browser level.
-	connectCtx, connectCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	connectCtx, connectCancel := context.WithTimeout(context.Background(), cdpAttachTimeout)
 	defer connectCancel()
 
 	pageWSPath := fmt.Sprintf("ws://localhost/devtools/page/%s", pageTarget.ID)
@@ -1004,8 +1013,18 @@ func (m *webViewManager) connectBrowserViaHTTP(cdpInfo *core.CDPInfo, cdpType st
 		_ = os.Remove(socketPath)
 		return fmt.Errorf("failed to connect page WebSocket: %w", err)
 	}
-	pageDialer.clearDeadline()
 	logger.Info("[cdp:6-websocket] page WebSocket connected successfully")
+
+	// The dial's deadline stays on the socket until the session is set up, as
+	// in connectViaUnixSocket: a tab that went silent held the calls below for
+	// good, with m.mu held.
+	fail := func(format string, err error) error {
+		logger.Info(format, err)
+		pageDialer.close()
+		_ = m.forwarder.RemoveSocketForward(socketPath)
+		_ = os.Remove(socketPath)
+		return err
+	}
 
 	// Step 7: Create Rod browser+page via wrapped CDP client
 	// The wrapper intercepts Target.* commands (unsupported on page-level connections)
@@ -1016,20 +1035,14 @@ func (m *webViewManager) connectBrowserViaHTTP(cdpInfo *core.CDPInfo, cdpType st
 	browser := rod.New().Client(wrappedClient).NoDefaultDevice()
 
 	if err := browser.Connect(); err != nil {
-		logger.Info("[cdp:7-browser] Rod browser connection failed: %v", err)
-		_ = m.forwarder.RemoveSocketForward(socketPath)
-		_ = os.Remove(socketPath)
-		return fmt.Errorf("failed to connect Rod browser: %w", err)
+		return fail("[cdp:7-browser] Rod browser connection failed: %v", fmt.Errorf("failed to connect Rod browser: %w", err))
 	}
 
 	targetID := proto.TargetTargetID(pageTarget.ID)
 	page, err := browser.PageFromTarget(targetID)
 	if err != nil {
-		logger.Info("[cdp:7-browser] PageFromTarget failed: %v", err)
-		closeBrowser(browser)
-		_ = m.forwarder.RemoveSocketForward(socketPath)
-		_ = os.Remove(socketPath)
-		return fmt.Errorf("failed to create Rod page: %w", err)
+		closeBrowser(browser, pageDialer)
+		return fail("[cdp:7-browser] PageFromTarget failed: %v", fmt.Errorf("failed to create Rod page: %w", err))
 	}
 	logger.Info("[cdp:7-browser] Rod page created successfully")
 
@@ -1037,19 +1050,29 @@ func (m *webViewManager) connectBrowserViaHTTP(cdpInfo *core.CDPInfo, cdpType st
 	// Separate from webViewJSHelper (embedded WebViews) and desktop jsHelperCode.
 	logger.Info("[cdp:8-ready] injecting browser JS helper")
 	if _, err := page.EvalOnNewDocument(browserJSHelper); err != nil {
+		if cdpSessionDead(err) {
+			return fail("[cdp:8-ready] injecting the JS helper failed: %v", fmt.Errorf("failed to set up Chrome tab: %w", err))
+		}
 		logger.Warn("[cdp:8-ready] failed to inject browser JS for future navigations: %v", err)
 	}
 	if _, err := page.Evaluate(rod.Eval(browserJSHelper)); err != nil {
+		if cdpSessionDead(err) {
+			return fail("[cdp:8-ready] injecting the JS helper failed: %v", fmt.Errorf("failed to set up Chrome tab: %w", err))
+		}
 		logger.Info("[cdp:8-ready] failed to inject browser JS into current page: %v", err)
 	}
 
+	// Enable network idle tracking for browser navigations
+	if err := m.setupNetworkTracking(page); cdpSessionDead(err) {
+		return fail("[cdp:8-ready] enabling network tracking failed: %v", fmt.Errorf("failed to set up Chrome tab: %w", err))
+	}
+	pageDialer.clearDeadline()
+
 	m.browser = browser
+	m.dialer = pageDialer
 	m.page = page
 	m.cdpType = cdpType
 	m.socketPath = socketPath
-
-	// Enable network idle tracking for browser navigations
-	m.setupNetworkTracking(page)
 
 	logger.Info("[cdp:8-ready] Browser CDP connection ready — type=%s socket=%s page=%s", cdpType, cdpInfo.Socket, pageTarget.URL)
 	return nil
@@ -1282,11 +1305,12 @@ func (m *webViewManager) closeOpenedTabs() {
 // closeBrowser ends a Rod connection, waiting at most cdpCallTimeout for the
 // answer. The WebView of an app in the background can stop answering while its
 // socket stays open, and Rod's own Close then waits for good, with the
-// manager's lock held (#66).
-func closeBrowser(b *rod.Browser) {
+// manager's lock held (#66). It then closes the socket, d, which Rod leaves open.
+func closeBrowser(b *rod.Browser, d *unixDialer) {
 	if err := b.Timeout(cdpCallTimeout).Close(); err != nil {
 		logger.Debug("[cdp:close] closing Rod browser: %v", err)
 	}
+	d.close()
 }
 
 // disconnect closes the Rod connection and cleans up ADB forwarding.
@@ -1299,7 +1323,7 @@ func (m *webViewManager) disconnect() {
 func (m *webViewManager) disconnectLocked() {
 	if m.browser != nil {
 		logger.Info("[cdp:disconnect] closing Rod browser (type=%s, socket=%s)", m.cdpType, m.socketPath)
-		closeBrowser(m.browser)
+		closeBrowser(m.browser, m.dialer)
 		m.browser = nil
 	}
 	m.page = nil
@@ -1327,7 +1351,7 @@ func (m *webViewManager) cleanup() {
 
 	if m.browser != nil {
 		logger.Info("[cdp:cleanup] closing Rod browser (type=%s)", cdpType)
-		closeBrowser(m.browser)
+		closeBrowser(m.browser, m.dialer)
 		m.browser = nil
 	}
 	m.page = nil
@@ -2080,7 +2104,7 @@ func (d *unixDialer) setDeadline(t time.Time) {
 
 // close closes the dialed connection, which ends a CDP client reading it.
 func (d *unixDialer) close() {
-	if d.conn != nil {
+	if d != nil && d.conn != nil {
 		_ = d.conn.Close()
 	}
 }
@@ -2091,6 +2115,10 @@ func (d *unixDialer) close() {
 // hold a step for minutes. A connect that fails here is retried later with
 // the driver's backoff, and steps run on native automation meanwhile.
 var cdpSetupTimeout = 3 * time.Second
+
+// cdpAttachTimeout bounds setting up a Chrome tab's connection and the
+// dedicated eval connection, each from the dial until it is ready for use.
+var cdpAttachTimeout = 10 * time.Second
 
 // cdpSessionDead reports whether err means the CDP connection itself is gone
 // (the setup deadline closed it, or the peer did), as opposed to a page that
@@ -2164,14 +2192,13 @@ func (t *webViewNetworkTracker) waitForIdle(timeout, quietPeriod time.Duration) 
 // setupNetworkTracking enables the CDP Network domain and subscribes to request
 // lifecycle events. Called after CDP connection is established.
 // Must be called with m.mu held (called from connect methods).
-func (m *webViewManager) setupNetworkTracking(page *rod.Page) {
-	tracker := newWebViewNetworkTracker()
-	m.network = tracker
-
+func (m *webViewManager) setupNetworkTracking(page *rod.Page) error {
 	if err := (proto.NetworkEnable{}).Call(page); err != nil {
 		logger.Debug("[cdp:network] failed to enable Network domain: %v", err)
-		return
+		return err
 	}
+	tracker := newWebViewNetworkTracker()
+	m.network = tracker
 
 	go page.EachEvent(
 		func(e *proto.NetworkRequestWillBeSent) {
@@ -2188,6 +2215,7 @@ func (m *webViewManager) setupNetworkTracking(page *rod.Page) {
 			tracker.onComplete(e.RequestID)
 		},
 	)()
+	return nil
 }
 
 // getNetworkTracker returns the current network tracker, or nil.
