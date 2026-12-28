@@ -1,6 +1,7 @@
 package devicelab
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -104,7 +105,9 @@ func TestSortCandidates(t *testing.T) {
 	}
 }
 
-// homeTabs is the #260 screen as YouTube draws it: the app's "Home" tab, a
+// homeTabs is the screen from
+// https://github.com/devicelab-dev/maestro-runner/issues/260
+// as YouTube draws it: the app's "Home" tab, a
 // clickable container described "Home" holding the label "Home", and below
 // it the 3-button navigation bar's Home button (content-desc only), which
 // comes first in the tree. As in Maestro, the container yields to the label
@@ -135,13 +138,16 @@ func (c *indexTapClient) Click(x, y int) error {
 
 func (c *indexTapClient) FindAndClickChecked(strategy, selector string, w, h int, hitTest bool) (*uiautomator2.Element, bool, string, error) {
 	c.findAndClick++
-	return c.splitClient.FindAndClickChecked(strategy, selector, w, h, hitTest)
+	// An error, not the embedded mock's (nil element, true): a tap routed
+	// here then fails the test rather than dereferencing a nil element.
+	return nil, false, "", errors.New("the agent's find-and-click was asked")
 }
 
 // tapOn with text and a non-zero index taps that match by screen position,
 // counting the label rather than the tab around it, and an index past the
 // matches fails; the agent's find-and-click, which taps
-// its first match, is not used for it (#260).
+// its first match, is not used for it
+// (https://github.com/devicelab-dev/maestro-runner/issues/260).
 func TestTapOnTextIndexCountsByPosition(t *testing.T) {
 	newDriver := func() (*Driver, *indexTapClient) {
 		c := &indexTapClient{splitClient: &splitClient{trackingClient: newTrackingClient(), snapshot: homeTabs, source: homeTabs}}
@@ -165,6 +171,51 @@ func TestTapOnTextIndexCountsByPosition(t *testing.T) {
 		res = d.tapOn(&flow.TapOnStep{Selector: flow.Selector{Text: "Home", Index: index}, BaseStep: flow.BaseStep{TimeoutMs: 200}})
 		if res.Success || len(c.clicks) != 0 {
 			t.Errorf("index %s of 2 matches: success=%v, clicks %v; want a failure and no tap", index, res.Success, c.clicks)
+		}
+	}
+}
+
+// scheduleScreen is the screen from
+// https://github.com/devicelab-dev/maestro-runner/issues/306:
+// a "Schedule" label in a header, not clickable, and lower down a clickable
+// "Schedule" button.
+const scheduleScreen = `<hierarchy rotation="0">
+<node index="0" text="" resource-id="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]" displayed="true" enabled="true">
+<node index="0" text="Schedule" resource-id="" class="android.widget.TextView" bounds="[40,200][400,280]" displayed="true" enabled="true"/>
+<node index="1" text="Schedule" resource-id="" class="android.widget.Button" clickable="true" bounds="[340,1800][740,1920]" displayed="true" enabled="true"/>
+</node>
+</hierarchy>`
+
+// A written index 0 counts matches by position like any other index: the
+// first "Schedule" on screen is the label, and the agent's find-and-click,
+// which prefers the clickable button below it, is not asked
+// (https://github.com/devicelab-dev/maestro-runner/issues/306).
+func TestTapOnTextIndexZeroCountsByPosition(t *testing.T) {
+	newDriver := func() (*Driver, *indexTapClient) {
+		c := &indexTapClient{splitClient: &splitClient{trackingClient: newTrackingClient(), snapshot: scheduleScreen, source: scheduleScreen}}
+		return New(c, &core.PlatformInfo{ScreenWidth: 1080, ScreenHeight: 2400}, &mockShell{}), c
+	}
+
+	for index, want := range map[string][2]int{"0": {220, 240}, "1": {540, 1860}} {
+		d, c := newDriver()
+		res := d.tapOn(&flow.TapOnStep{Selector: flow.Selector{Text: "Schedule", Index: index}})
+		if !res.Success {
+			t.Fatalf("index %s: %s", index, res.Message)
+		}
+		if c.findAndClick != 0 {
+			t.Errorf("index %s went to the agent's find-and-click %d times", index, c.findAndClick)
+		}
+		if len(c.clicks) != 1 || c.clicks[0] != want {
+			t.Errorf("index %s tapped %v, want %v", index, c.clicks, want)
+		}
+	}
+
+}
+
+func TestChecksBySnapshotLeavesAWrittenIndexToItsOwnPath(t *testing.T) {
+	for index, want := range map[string]bool{"": true, "0": false, "1": false} {
+		if got := checksBySnapshot(flow.Selector{Text: "Schedule", Index: index}); got != want {
+			t.Errorf("index %q: checksBySnapshot = %v, want %v", index, got, want)
 		}
 	}
 }

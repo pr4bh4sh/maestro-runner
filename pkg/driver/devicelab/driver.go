@@ -621,6 +621,10 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 		result = d.eraseText(s)
 	case *flow.HideKeyboardStep:
 		result = d.hideKeyboard(s)
+	case *flow.IsKeyboardVisibleStep:
+		visible := d.isKeyboardVisible()
+		result = successResult(fmt.Sprintf("%t", visible), nil)
+		result.Data = visible
 	case *flow.InputRandomStep:
 		result = d.inputRandom(s)
 
@@ -1101,7 +1105,7 @@ const browserPageClass = "android.webkit.WebView"
 // com.android.chrome:id/url_bar). The page is left to CDP, so a text on the
 // page is not looked up twice. Text and id selectors only.
 func (d *Driver) findBrowserUIOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		return nil, fmt.Errorf("element '%s' not found via CDP: %w", sel.Describe(), errNotInBrowserUI)
 	}
 	xml, err := d.screenXML()
@@ -1282,7 +1286,7 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 	}
 
 	// Index selectors need page source (native APIs return single match)
-	if sel.HasNonZeroIndex() {
+	if sel.HasIndex() {
 		return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, false)
 	}
 
@@ -1445,7 +1449,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, 
 		}
 
 		// Handle index selectors via page source (need all matches to pick Nth)
-		if sel.HasNonZeroIndex() {
+		if sel.HasIndex() {
 			return d.findElementByPageSourceWithContext(ctx, sel)
 		}
 
@@ -1583,7 +1587,7 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 	}
 
 	// Handle index selectors with single page source fetch
-	if sel.HasNonZeroIndex() {
+	if sel.HasIndex() {
 		return d.findElementByPageSourceOnce(sel)
 	}
 
@@ -2344,8 +2348,20 @@ const snapshotPollGap = 50 * time.Millisecond
 // from one whole-screen read matched on the host. Relative, index and CSS
 // selectors keep their own paths.
 func checksBySnapshot(sel flow.Selector) bool {
-	return !sel.HasRelativeSelector() && !sel.HasNonZeroIndex() && sel.CSS == "" &&
+	return !sel.HasRelativeSelector() && !sel.HasIndex() && sel.CSS == "" &&
 		(sel.Text != "" || sel.ID != "")
+}
+
+// checksBrowserUI reports whether a browser-mode command also looks for sel
+// in the browser's own UI (findBrowserUIOnce, which takes the first match
+// outside the page). It is checksBySnapshot with index 0 let through: only
+// native finds count index 0 by position, and a browser's address bar asked
+// for with index 0 must still be found.
+func checksBrowserUI(sel flow.Selector) bool {
+	if !sel.HasNonZeroIndex() {
+		sel.Index = ""
+	}
+	return checksBySnapshot(sel)
 }
 
 // findVisibleOnce reads every window's tree once and returns the first

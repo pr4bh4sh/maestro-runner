@@ -1025,6 +1025,7 @@ type keyboardShell struct {
 	closesAlone bool
 	checks      int
 	focusPkg    string
+	noOwner     bool // the keyboard's client process cannot be read
 
 	ime, cmdline, focus string
 }
@@ -1044,6 +1045,9 @@ func (k *keyboardShell) Shell(cmd string) (string, error) {
 	case k.focus != "" && strings.Contains(cmd, "mCurrentFocus"):
 		return k.focus, nil
 	case strings.HasPrefix(cmd, "cat /proc/4242/cmdline"):
+		if k.noOwner {
+			return "", errors.New("no such process")
+		}
 		return "com.app\x00", nil
 	case strings.Contains(cmd, "mCurrentFocus"):
 		pkg := k.focusPkg
@@ -1129,25 +1133,88 @@ func TestHideKeyboard_BackOnlyWhileKeyboardIsUp(t *testing.T) {
 	}
 }
 
-// imeServesFocusedWindow answers true only when the input method's client
-// process is the focused window's app; anything it cannot match is false.
-func TestImeServesFocusedWindow_Parsing(t *testing.T) {
+// An explicit strategy sends only that one key, and fails when the keyboard
+// stays open.
+func TestHideKeyboard_Strategy(t *testing.T) {
+	back := []int{uiautomator2.KeyCodeBack}
 	for name, tc := range map[string]struct {
-		shell keyboardShell
-		want  bool
+		strategy    string
+		hidden      bool
+		closesOnEsc bool
+		closesOnKey int
+		focusPkg    string
+		focus       string
+		noOwner     bool
+		wantOK      bool
+		wantEsc     int
+		wantKeys    []int
+		wantMsg     string
 	}{
-		"keyboard serves the focused app": {want: true},
+		"back":                 {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		"back, keyboard stays": {strategy: "back", closesOnEsc: true, wantKeys: back, wantMsg: "BACK key failed"},
+		// BACK would go to the other app and navigate it.
+		"back, another app has focus": {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focusPkg: "com.other", wantMsg: "another app has focus"},
+		"back, owner unreadable":      {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focusPkg: "com.other", noOwner: true, wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		// A popup window names no app: it can be the keyboard's own app's.
+		"back, a popup has focus": {strategy: "back", closesOnKey: uiautomator2.KeyCodeBack, focus: "  mCurrentFocus=Window{3579058 u0 PopupWindow:ab12}", wantOK: true, wantKeys: back, wantMsg: "via BACK"},
+		"escape":                  {strategy: "escape", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"escape, keyboard stays":  {strategy: "escape", closesOnKey: uiautomator2.KeyCodeBack, wantEsc: 1, wantMsg: "KEYCODE_ESCAPE failed"},
+		"esc, any case":           {strategy: " ESC ", closesOnEsc: true, wantOK: true, wantEsc: 1, wantMsg: "via KEYCODE_ESCAPE"},
+		"appium":                  {strategy: "Appium", closesOnEsc: true, wantMsg: "use back or escape"},
+		"appium, no keyboard":     {strategy: "appium", hidden: true, wantMsg: "use back or escape"},
+		"unknown":                 {strategy: "swipe", closesOnEsc: true, wantMsg: `Unknown hideKeyboard strategy: "swipe"`},
+		"back, no keyboard":       {strategy: "back", hidden: true, wantOK: true, wantMsg: "Keyboard not visible"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			shell := &keyboardShell{closed: tc.hidden, focusPkg: tc.focusPkg, focus: tc.focus, noOwner: tc.noOwner}
+			client := &escKeyboardClient{trackingClient: newTrackingClient(), shell: shell, closesOnEsc: tc.closesOnEsc, closesOnKey: tc.closesOnKey}
+			res := New(client, &core.PlatformInfo{}, shell).Execute(&flow.HideKeyboardStep{Strategy: tc.strategy})
+
+			if res.Success != tc.wantOK || !strings.Contains(res.Message, tc.wantMsg) {
+				t.Errorf("success=%v message %q, want %v and %q", res.Success, res.Message, tc.wantOK, tc.wantMsg)
+			}
+			if !res.Success && res.Error == nil {
+				t.Error("a failure without an error reaches the report with no reason")
+			}
+			if client.escCount != tc.wantEsc || fmt.Sprint(client.pressKeyCodes) != fmt.Sprint(tc.wantKeys) {
+				t.Errorf("ESC %d times, keys %v; want %d, %v", client.escCount, client.pressKeyCodes, tc.wantEsc, tc.wantKeys)
+			}
+		})
+	}
+}
+
+func TestIsKeyboardVisibleStep(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		d := New(newTrackingClient(), &core.PlatformInfo{}, &keyboardShell{closed: !want})
+		res := d.Execute(&flow.IsKeyboardVisibleStep{})
+		if !res.Success || res.Data != want || res.Message != fmt.Sprint(want) {
+			t.Errorf("success=%v data %v message %q, want %v", res.Success, res.Data, res.Message, want)
+		}
+	}
+}
+
+// imeFocus reports focused only when the input method's client process is the
+// focused window's app, and otherApp only when the focused window is another
+// app's activity; anything it cannot match is neither.
+func TestImeFocus_Parsing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		shell                  keyboardShell
+		wantFocused, wantOther bool
+	}{
+		"keyboard serves the focused app": {wantFocused: true},
+		"another app has focus":           {shell: keyboardShell{focusPkg: "com.other"}, wantOther: true},
 		"no window has focus":             {shell: keyboardShell{focus: "  mCurrentFocus=null"}},
 		"no input method client":          {shell: keyboardShell{ime: "mInputShown=true\nmCurClient=null"}},
+		"client process unreadable":       {shell: keyboardShell{focusPkg: "com.other", noOwner: true}},
 		// A popup's window title names no package, so it cannot be matched to
-		// the client and reads as not the client's.
+		// the client and reads as neither.
 		"popup window has focus": {shell: keyboardShell{focus: "  mCurrentFocus=Window{9e1c2a u0 PopupWindow:4f0b6d1}"}},
 		// A ":remote" process runs in its app's package.
-		"client is a :remote process": {shell: keyboardShell{cmdline: "com.app:remote\x00"}, want: true},
+		"client is a :remote process": {shell: keyboardShell{cmdline: "com.app:remote\x00"}, wantFocused: true},
 	} {
 		driver := New(newTrackingClient(), &core.PlatformInfo{}, &tc.shell)
-		if got := driver.imeServesFocusedWindow(); got != tc.want {
-			t.Errorf("%s: imeServesFocusedWindow() = %v, want %v", name, got, tc.want)
+		if focused, other := driver.imeFocus(); focused != tc.wantFocused || other != tc.wantOther {
+			t.Errorf("%s: imeFocus() = %v, %v, want %v, %v", name, focused, other, tc.wantFocused, tc.wantOther)
 		}
 	}
 }
@@ -1497,6 +1564,9 @@ func TestWaitForAnimationToEnd_ScreenshotError(t *testing.T) {
 	})
 	if res.Success {
 		t.Error("waitForAnimationToEnd should fail when screenshot errors")
+	}
+	if !errors.Is(res.Error, client.err) || !strings.Contains(res.Message, "screenshot blocked") {
+		t.Errorf("error %v, message %q; want the capture error in both", res.Error, res.Message)
 	}
 }
 
