@@ -71,8 +71,9 @@ sed -i '' -e "s|^path=.*|path=$HOME/.android/avd/ci35.avd|" -e 's|^path.rel=.*|p
 sed -i '' -e 's|^AvdId=.*|AvdId=ci35|' -e 's|^avd.ini.displayname=.*|avd.ini.displayname=ci35|' ci35.avd/config.ini
 ```
 
-`ci35` is reused across runs — if it exists, leave it alone. Re-copying it every time throws away
-the installed drivers and settings. To rebuild, `adb emu kill` first, then `rm -rf ci35.avd ci35.ini`.
+`ci35` is reused across runs — if it exists, leave it alone: step 3 wipes its data on every start,
+so there is nothing to gain from copying it again. To rebuild it anyway, `adb emu kill` first, then
+`rm -rf ci35.avd ci35.ini`.
 
 `avdmanager create` is not used: it answers a hardware-profile prompt and exits 1 when stdin isn't
 an interactive TTY, leaving no AVD. Any API 35 AVD works as the source; only `image.sysdir.1`
@@ -89,14 +90,22 @@ and `ci35.avd/config.ini` names the `google_apis` image and has `AvdId=ci35`.
 export ANDROID_HOME="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 adb devices | grep -q '^emulator-[0-9]*' \
-  || nohup emulator -avd ci35 -no-boot-anim -no-snapshot-load \
+  || nohup emulator -avd ci35 -wipe-data -no-boot-anim -no-snapshot-load \
        -netdelay none -netspeed full -gpu swiftshader_indirect \
        > /tmp/emulator-ci35.log 2>&1 &
 ```
 
-`-no-snapshot-load` is what makes the reused AVD boot fresh — previous session state is not
-restored, so runs stay comparable. Keep the window visible: it is opened on purpose, so a run can
-be watched and a stuck screen read directly instead of inferred from a timeout.
+Always start with `-wipe-data`. It resets the AVD's user data to the factory image, so contacts,
+apps and settings left by earlier runs are gone. Without it, every add-contact run leaves another
+contact behind, and the contact list a flow sees grows from run to run. `-no-snapshot-load` keeps
+the previous session's state from being restored. The wipe also removes the drivers and the
+settings below, so steps 4 to 6 run after every start.
+
+An emulator that is already running is used as it is, with no wipe. To get a clean one, stop it
+with `adb -s "$SERIAL" emu kill` and run this step again.
+
+Keep the window visible: it is opened on purpose, so a run can be watched and a stuck screen read
+directly instead of inferred from a timeout.
 
 **Done when:** the emulator window is on screen and the log reports `Boot completed`.
 
@@ -121,8 +130,14 @@ a leftover transition makes `waitForAnimationToEnd` and tap timing behave differ
 
 The `google_apis` API 35 image is a `userdebug` build; the `google_apis_playstore*` ones are `user`.
 
-**Done when:** `sys.boot_completed` is `1`, the image check passes, and the three scales read `0`. The serial is now the
-`MAESTRO_DEVICE_ID` for every device command that follows.
+**Done when:** `sys.boot_completed` is `1`, the image check passes, the three scales read `0`, and
+a newly started emulator has no contacts:
+
+```sh
+adb -s "$SERIAL" shell content query --uri content://com.android.contacts/raw_contacts --projection _id | grep -c '^Row'   # 0
+```
+
+The serial is now the `MAESTRO_DEVICE_ID` for every device command that follows.
 
 ### 5. Dock the QWERTY keyboard
 
