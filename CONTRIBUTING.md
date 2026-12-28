@@ -18,6 +18,14 @@ make test
 make check
 ```
 
+Tests that need an Android device are skipped unless `MAESTRO_TEST_DEVICE` names it:
+
+```bash
+MAESTRO_TEST_DEVICE=emulator-5554 go test ./pkg/device
+```
+
+Use an emulator that nothing else is using. The tests uninstall and reinstall UIAutomator2, remove Appium Settings, and remove all of adb's port forwards, including those of other devices.
+
 ## How to Contribute
 
 ### Reporting Bugs
