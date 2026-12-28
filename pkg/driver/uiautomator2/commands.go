@@ -34,7 +34,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 		return result
 	}
 
-	elem, info, err := d.findElementForTap(step.Selector, step.IsOptional(), step.TimeoutMs)
+	elem, info, err := d.findTapTarget(step.Selector, step.IsOptional(), step.TimeoutMs)
 	if err != nil {
 		err = d.notFoundOrCrash(err)
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))
@@ -150,7 +150,7 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 		return result
 	}
 
-	elem, info, err := d.findElementForTap(step.Selector, step.IsOptional(), step.TimeoutMs)
+	elem, info, err := d.findTapTarget(step.Selector, step.IsOptional(), step.TimeoutMs)
 	if err != nil {
 		err = d.notFoundOrCrash(err)
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))
@@ -183,7 +183,7 @@ func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
 		return result
 	}
 
-	elem, info, err := d.findElementForTap(step.Selector, step.IsOptional(), step.TimeoutMs)
+	elem, info, err := d.findTapTarget(step.Selector, step.IsOptional(), step.TimeoutMs)
 	if err != nil {
 		err = d.notFoundOrCrash(err)
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))

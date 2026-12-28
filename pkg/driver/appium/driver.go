@@ -26,6 +26,7 @@ type Driver struct {
 	findTimeout               time.Duration          // configurable timeout for finding elements
 	currentWaitForIdleTimeout int                    // track current value to skip redundant calls
 	waitForIdleTimeoutSet     bool                   // whether waitForIdleTimeout has been set
+	launchTap                 core.LaunchTap         // Android: the first tap after a launchApp waits for a still target
 	lastTappedElementID       string                 // iOS: last element clicked via ClickElement, used by inputText
 	warnedFields              map[string]bool
 	appVersion                string // version name, supplied by the caller
@@ -159,6 +160,9 @@ func deepCopyCaps(caps map[string]interface{}) map[string]interface{} {
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	start := time.Now()
 	result := d.executeStep(step)
+	if d.platform != "ios" {
+		d.launchTap.Note(step, result.Success)
+	}
 	result.Duration = time.Since(start)
 	return result
 }
@@ -607,6 +611,14 @@ func (d *Driver) findElementByPageSourceWithPolling(sel flow.Selector, timeout t
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// findTapTarget is findElementForTap for a tap step: on Android the first one
+// after a launchApp also waits until the target stays at one place.
+func (d *Driver) findTapTarget(sel flow.Selector, timeout time.Duration) (*core.ElementInfo, error) {
+	return d.launchTap.Find(d.parentContext(), int(timeout.Milliseconds()), func(timeoutMs int) (*core.ElementInfo, error) {
+		return d.findElementForTap(sel, time.Duration(timeoutMs)*time.Millisecond)
+	})
 }
 
 // findElementForTap finds an element for tap commands, prioritizing clickable elements.

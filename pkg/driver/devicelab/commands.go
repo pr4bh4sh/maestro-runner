@@ -138,6 +138,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 			return d.tapViaInputTap(ctx, step, strategies)
 		}
 
+		launchWait := d.launchTap.Pending()
 		var lastErr error
 		for {
 			select {
@@ -163,6 +164,22 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 				// Re-check: browser mode may have been detected after ensureWebViewConnection
 				if d.isBrowserMode() {
 					return d.tapOnBrowser(step)
+				}
+
+				// The agent finds and taps in one call, so the first tap after
+				// a launch watches the target before that call.
+				if launchWait {
+					err := d.waitTapTargetStill(strategies)
+					if err != nil && !errors.Is(err, core.ErrUnanswered) && !strings.Contains(err.Error(), "Unknown method") {
+						lastErr = err
+						time.Sleep(snapshotPollGap)
+						continue
+					}
+					launchWait = false
+					// The wait does not count against the time to find it.
+					var cancelTap context.CancelFunc
+					ctx, cancelTap = context.WithTimeout(d.parentContext(), timeout)
+					defer cancelTap()
 				}
 
 				// Capture the pre-tap tree hash so a later failing assertion
@@ -224,7 +241,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 		return d.tapOnBrowser(step)
 	}
 
-	_, info, err := d.findElementForTap(step.Selector, step.IsOptional(), step.TimeoutMs)
+	_, info, err := d.findTapTarget(step.Selector, step.IsOptional(), step.TimeoutMs)
 	if err != nil {
 		err = d.notFoundOrCrash(err)
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))
@@ -278,6 +295,33 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	}
 
 	return successResult("Tapped on element", info)
+}
+
+// waitTapTargetStill waits until the first of strategies that matches stays at
+// one place, or returns the lookup's error when none matches.
+func (d *Driver) waitTapTargetStill(strategies []LocatorStrategy) error {
+	pairs := make([]string, 0, 2*len(strategies))
+	for _, s := range strategies {
+		pairs = append(pairs, s.Strategy, s.Value)
+	}
+	_, err := d.launchTap.Find(d.parentContext(), 0, func(int) (*core.ElementInfo, error) {
+		elem, err := d.client.FindFirstOf(pairs)
+		if err != nil {
+			return nil, err
+		}
+		if elem == nil {
+			return nil, errors.New("no element")
+		}
+		rect, err := elem.Rect()
+		if err != nil {
+			return nil, err
+		}
+		return &core.ElementInfo{Bounds: core.Bounds{X: rect.X, Y: rect.Y, Width: rect.Width, Height: rect.Height}}, nil
+	})
+	if err == nil {
+		d.refreshBeforeTap()
+	}
+	return err
 }
 
 // windowCheckingClicker is a client whose coordinate tap can also report
@@ -657,7 +701,7 @@ func (d *Driver) doubleTapOn(step *flow.DoubleTapOnStep) *core.CommandResult {
 		return result
 	}
 
-	_, info, err := d.findElementForTap(step.Selector, step.IsOptional(), step.TimeoutMs)
+	_, info, err := d.findTapTarget(step.Selector, step.IsOptional(), step.TimeoutMs)
 	if err != nil {
 		err = d.notFoundOrCrash(err)
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))
@@ -697,7 +741,7 @@ func (d *Driver) longPressOn(step *flow.LongPressOnStep) *core.CommandResult {
 		return result
 	}
 
-	_, info, err := d.findElementForTap(step.Selector, step.IsOptional(), step.TimeoutMs)
+	_, info, err := d.findTapTarget(step.Selector, step.IsOptional(), step.TimeoutMs)
 	if err != nil {
 		err = d.notFoundOrCrash(err)
 		return errorResult(err, fmt.Sprintf("Element not found: %v", err))

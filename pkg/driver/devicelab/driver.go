@@ -132,6 +132,13 @@ type Driver struct {
 	// Keyboard auto-dismiss: set after inputText/inputRandom, checked on next tap/assert
 	lastStepWasInput bool
 
+	// launchTap makes the first tap after a launchApp wait for a still target.
+	launchTap core.LaunchTap
+
+	// beforeTap is the tree hash the running tap compares the screen with
+	// afterwards, to see that it had an effect.
+	beforeTap uint64
+
 	// Set after a successful tap; back/pressKey settle first when it is set
 	lastStepWasTap bool
 
@@ -584,11 +591,10 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 	// scrolls a list from JS), and a 200ms quiet window that starts before
 	// the change counted the old screen as settled: RNTester read
 	// "offset:0" right after "ScrollToOffset 100".
-	var beforeTap uint64
 	watchTap := isTap(step) && d.settlingOn() && !flow.RepeatTapBeforeLast(step)
 	if watchTap {
 		if h, err := d.client.TreeHash(); err == nil {
-			beforeTap = h
+			d.beforeTap = h
 		} else {
 			watchTap = false
 		}
@@ -735,7 +741,7 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 		}
 	}
 	if watchTap && result.Success {
-		d.waitForTapChange(beforeTap)
+		d.waitForTapChange(d.beforeTap)
 	}
 	switch step.(type) {
 	case *flow.TapOnStep, *flow.DoubleTapOnStep, *flow.LongPressOnStep, *flow.TapOnPointStep:
@@ -755,6 +761,7 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 			d.swipeUnsettled = false
 		}
 	}
+	d.launchTap.Note(step, result.Success)
 	result.Duration = time.Since(start)
 	return result
 }
@@ -1267,6 +1274,35 @@ func (d *Driver) findElementWithLazyRetry(sel flow.Selector, optional bool, step
 		}
 	}
 	return d.findElement(sel, optional, d.remainingTimeoutMs(start, optional, stepTimeoutMs))
+}
+
+// findTapTarget is findElementForTap for a tap step: the first one after a
+// launchApp also waits until the target stays at one place.
+func (d *Driver) findTapTarget(sel flow.Selector, optional bool, stepTimeoutMs int) (*uiautomator2.Element, *core.ElementInfo, error) {
+	var elem *uiautomator2.Element
+	info, err := d.launchTap.Find(d.parentContext(), stepTimeoutMs, func(timeoutMs int) (*core.ElementInfo, error) {
+		e, info, err := d.findElementForTap(sel, optional, timeoutMs)
+		if err == nil {
+			elem = e
+		}
+		return info, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	d.refreshBeforeTap()
+	return elem, info, nil
+}
+
+// refreshBeforeTap reads beforeTap again after the wait of a first tap: the
+// move the tap waited out must not count as its effect.
+func (d *Driver) refreshBeforeTap() {
+	if !d.launchTap.Pending() || !d.settlingOn() {
+		return
+	}
+	if h, err := d.client.TreeHash(); err == nil {
+		d.beforeTap = h
+	}
 }
 
 // findElementForTap finds an element for tap commands.

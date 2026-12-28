@@ -84,6 +84,9 @@ type Driver struct {
 	// Keyboard auto-dismiss: set after inputText/inputRandom, checked on next tap/assert
 	lastStepWasInput bool
 
+	// launchTap makes the first tap after a launchApp wait for a still target.
+	launchTap core.LaunchTap
+
 	// typingDelayMs is the pause inserted after each character in keyPress-mode
 	// inputText (0 = type as fast as the device accepts). Set from an explicit
 	// --typing-frequency; unset it stays 0 so normal typing is not slowed.
@@ -354,6 +357,8 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 		d.lastStepWasInput = false
 	}
 
+	d.launchTap.Note(step, result.Success)
+
 	result.Duration = time.Since(start)
 	return result
 }
@@ -430,6 +435,23 @@ func (d *Driver) warnUnsupportedFields(sel flow.Selector) {
 // Use for visibility checks where we only need to know element exists.
 func (d *Driver) findElementFast(sel flow.Selector, optional bool, stepTimeoutMs int) (*uiautomator2.Element, *core.ElementInfo, error) {
 	return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, true)
+}
+
+// findTapTarget is findElementForTap for a tap step: the first one after a
+// launchApp also waits until the target stays at one place.
+func (d *Driver) findTapTarget(sel flow.Selector, optional bool, stepTimeoutMs int) (*uiautomator2.Element, *core.ElementInfo, error) {
+	var elem *uiautomator2.Element
+	info, err := d.launchTap.Find(d.parentContext(), stepTimeoutMs, func(timeoutMs int) (*core.ElementInfo, error) {
+		e, info, err := d.findElementForTap(sel, optional, timeoutMs)
+		if err == nil {
+			elem = e
+		}
+		return info, err
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return elem, info, nil
 }
 
 // findElementForTap finds an element for tap commands, prioritizing clickable elements.
