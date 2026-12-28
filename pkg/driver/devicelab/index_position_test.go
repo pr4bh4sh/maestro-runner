@@ -1,6 +1,7 @@
 package devicelab
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -135,7 +136,9 @@ func (c *indexTapClient) Click(x, y int) error {
 
 func (c *indexTapClient) FindAndClickChecked(strategy, selector string, w, h int, hitTest bool) (*uiautomator2.Element, bool, string, error) {
 	c.findAndClick++
-	return c.splitClient.FindAndClickChecked(strategy, selector, w, h, hitTest)
+	// An error, not the embedded mock's (nil element, true): a tap routed
+	// here then fails the test rather than dereferencing a nil element.
+	return nil, false, "", errors.New("the agent's find-and-click was asked")
 }
 
 // tapOn with text and a non-zero index taps that match by screen position,

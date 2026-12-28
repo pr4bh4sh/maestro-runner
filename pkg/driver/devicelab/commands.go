@@ -529,7 +529,7 @@ func (d *Driver) tapOnBrowserWith(step *flow.TapOnStep, findOnPage func(flow.Sel
 		if streak.held(err) {
 			if info, uiErr := d.findBrowserUIOnce(step.Selector); uiErr == nil {
 				return d.tapBrowserUI(step, info)
-			} else if checksBySnapshot(step.Selector) {
+			} else if checksBrowserUI(step.Selector) {
 				lastErr = uiErr
 			}
 		}
@@ -973,7 +973,7 @@ func (d *Driver) assertVisibleBrowser(sel flow.Selector, timeoutMs int) *core.Co
 // them; other selectors are the page's alone.
 func (d *Driver) waitVisibleInBrowser(sel flow.Selector, timeoutMs int, onPage func(waitMs int) (bool, error)) *core.CommandResult {
 	desc := sel.DescribeQuoted()
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		seen, err := onPage(timeoutMs)
 		if d.leftBrowser(err) {
 			return nil
@@ -1126,7 +1126,7 @@ func (d *Driver) leftBrowser(pageErr error) bool {
 // reports the browser was left, for the caller to look in the app instead.
 func (d *Driver) waitGoneInBrowser(sel flow.Selector, timeoutMs int, goneFromPage func(waitMs int) (gone, left bool)) *core.CommandResult {
 	desc := sel.DescribeQuoted()
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		gone, left := goneFromPage(timeoutMs)
 		if left {
 			return nil

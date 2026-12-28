@@ -1105,7 +1105,7 @@ const browserPageClass = "android.webkit.WebView"
 // com.android.chrome:id/url_bar). The page is left to CDP, so a text on the
 // page is not looked up twice. Text and id selectors only.
 func (d *Driver) findBrowserUIOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		return nil, fmt.Errorf("element '%s' not found via CDP: %w", sel.Describe(), errNotInBrowserUI)
 	}
 	xml, err := d.screenXML()
@@ -2350,6 +2350,18 @@ const snapshotPollGap = 50 * time.Millisecond
 func checksBySnapshot(sel flow.Selector) bool {
 	return !sel.HasRelativeSelector() && !sel.HasIndex() && sel.CSS == "" &&
 		(sel.Text != "" || sel.ID != "")
+}
+
+// checksBrowserUI reports whether a browser-mode command also looks for sel
+// in the browser's own UI (findBrowserUIOnce, which takes the first match
+// outside the page). It is checksBySnapshot with index 0 let through: only
+// native finds count index 0 by position, and a browser's address bar asked
+// for with index 0 must still be found.
+func checksBrowserUI(sel flow.Selector) bool {
+	if !sel.HasNonZeroIndex() {
+		sel.Index = ""
+	}
+	return checksBySnapshot(sel)
 }
 
 // findVisibleOnce reads every window's tree once and returns the first
