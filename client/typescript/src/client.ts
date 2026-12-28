@@ -338,6 +338,7 @@ export class MaestroClient {
     return this.exec(commands.evalWebViewScript(script, opts));
   }
 
+  /** The REST server rejects this step type: it reads the file on the server machine. Use `evalWebViewScript`. */
   async runWebViewScript(
     file: string,
     opts?: { env?: Record<string, string>; output?: string; label?: string },

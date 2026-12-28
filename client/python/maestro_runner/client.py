@@ -357,6 +357,10 @@ class MaestroClient:
         output: str | None = None,
         label: str | None = None,
     ) -> ExecutionResult:
+        """The REST server rejects this step type: it reads the file on the server machine.
+
+        Use eval_webview_script to send the script inline.
+        """
         return self._exec(
             commands.run_webview_script(file, env=env, output=output, label=label)
         )
