@@ -359,13 +359,18 @@ func redactStepForLog(body []byte) string {
 	if json.Unmarshal(body, &fields) != nil {
 		return string(body)
 	}
+	// encoding/json matches field names case-insensitively, so "Type" and
+	// "Text" count too.
 	var stepType string
-	_ = json.Unmarshal(fields["type"], &stepType)
+	for key, raw := range fields {
+		if strings.EqualFold(key, "type") {
+			_ = json.Unmarshal(raw, &stepType)
+		}
+	}
 	if stepType != "inputText" && stepType != "setClipboard" {
 		return string(body)
 	}
 	for key := range fields {
-		// encoding/json matches field names case-insensitively, so "Text" is typed too.
 		if strings.EqualFold(key, "text") {
 			fields[key] = json.RawMessage(`"***"`)
 		}

@@ -133,7 +133,7 @@ cd client/typescript && \
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MAESTRO_SERVER_URL` | `http://localhost:9999` | Server URL |
+| `MAESTRO_SERVER_URL` | `http://127.0.0.1:9999` | Server URL |
 | `MAESTRO_PLATFORM` | `android` | Target platform (`android` / `ios`) |
 | `MAESTRO_DEVICE_ID` | _(unset)_ | Device/simulator UDID (required for iOS; optional for Android) |
 | `MAESTRO_RUNNER_BIN` | `../../maestro-runner` | Path to maestro-runner binary |

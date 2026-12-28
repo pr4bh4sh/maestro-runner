@@ -4,7 +4,7 @@ import { MaestroClient } from "../src/client";
 import { MaestroError, SessionError, StepError } from "../src/exceptions";
 import { ElementSelector } from "../src/models";
 
-const BASE = "http://localhost:9999";
+const BASE = "http://127.0.0.1:9999";
 const SID = "test-session-123";
 
 function jsonResponse(status: number, payload: unknown): Response {

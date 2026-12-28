@@ -25,7 +25,7 @@ import pytest
 import requests
 from maestro_runner import MaestroClient
 
-SERVER_URL = os.environ.get("MAESTRO_SERVER_URL", "http://localhost:9999")
+SERVER_URL = os.environ.get("MAESTRO_SERVER_URL", "http://127.0.0.1:9999")
 PLATFORM = os.environ.get("MAESTRO_PLATFORM", "android")
 EXPLICIT_DEVICE_ID = os.environ.get("MAESTRO_DEVICE_ID")
 SERVER_PORT = SERVER_URL.rsplit(":", 1)[-1].rstrip("/")

@@ -34,6 +34,6 @@ Both clients share the same environment variables:
 
 | Variable             | Default                  | Description                       |
 |----------------------|--------------------------|-----------------------------------|
-| `MAESTRO_SERVER_URL` | `http://localhost:9999`  | Base URL of the running server    |
+| `MAESTRO_SERVER_URL` | `http://127.0.0.1:9999`  | Base URL of the running server    |
 | `MAESTRO_PLATFORM`   | `android`                | Target platform (`android`/`ios`/`web`) |
 | `MAESTRO_RUNNER_BIN` | `../../maestro-runner`   | Path to the `maestro-runner` binary (used to auto-start a server in tests) |

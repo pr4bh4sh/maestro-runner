@@ -101,7 +101,7 @@ pytest tests/test_add_contact.py::test_add_contact -v
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MAESTRO_SERVER_URL` | `http://localhost:9999` | Server URL |
+| `MAESTRO_SERVER_URL` | `http://127.0.0.1:9999` | Server URL |
 | `MAESTRO_PLATFORM` | `android` | Target platform (`android` / `ios`) |
 | `MAESTRO_RUNNER_BIN` | `../../maestro-runner` | Path to maestro-runner binary |
 

@@ -793,6 +793,7 @@ func TestRedactStepForLog(t *testing.T) {
 		{"inputText", `{"type":"inputText","text":"hunter2"}`, `"text":"***"`},
 		{"setClipboard", `{"type":"setClipboard","text":"hunter2"}`, `"text":"***"`},
 		{"tapOn", `{"type":"tapOn","text":"Login"}`, `{"type":"tapOn","text":"Login"}`},
+		{"type key in capitals", `{"Type":"inputText","text":"hunter2"}`, `"text":"***"`},
 		{"invalid", `{"type":"inputText","text":"hunt`, `{"type":"inputText","text":"hunt`},
 	}
 	for _, tc := range cases {
