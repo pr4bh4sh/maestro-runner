@@ -4,7 +4,7 @@
  * Usage:
  *
  * ```ts
- * const client = new MaestroClient("http://localhost:9999");
+ * const client = new MaestroClient("http://127.0.0.1:9999");
  * await client.createSession({ platformName: "android" });
  * try {
  *   await client.tap({ text: "Login" });
@@ -34,7 +34,7 @@ export class MaestroClient {
   private sessionId: string | undefined;
 
   constructor(
-    baseUrl: string = "http://localhost:9999",
+    baseUrl: string = "http://127.0.0.1:9999",
     options?: { capabilities?: Record<string, unknown>; timeout?: number },
   ) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");

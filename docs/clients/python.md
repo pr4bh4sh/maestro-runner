@@ -47,7 +47,7 @@ and it closes on exit.
 from maestro_runner import MaestroClient
 
 with MaestroClient(
-    "http://localhost:9999",
+    "http://127.0.0.1:9999",
     capabilities={"platformName": "android", "appId": "com.example.app"},
 ) as c:
     c.launch_app("com.example.app", clear_state=True)
@@ -64,7 +64,7 @@ with MaestroClient(
 If you don't pass `capabilities`, call `create_session` yourself and `close()` when done:
 
 ```python
-c = MaestroClient("http://localhost:9999")
+c = MaestroClient("http://127.0.0.1:9999")
 c.create_session({"platformName": "android"})
 try:
     ...
@@ -140,7 +140,7 @@ from maestro_runner import MaestroClient
 from pages import ContactListPage, ContactEditPage
 
 def test_add_contact():
-    with MaestroClient("http://localhost:9999",
+    with MaestroClient("http://127.0.0.1:9999",
                        capabilities={"platformName": "android"}) as c:
         lst = ContactListPage(c)
         lst.launch(clear=True)
@@ -209,7 +209,7 @@ next device (e.g. `emulator-5556`) on port `10000`, and so on.
 
 | Variable             | Default                  | Description                        |
 |----------------------|--------------------------|------------------------------------|
-| `MAESTRO_SERVER_URL` | `http://localhost:9999`  | Base URL (port used as starting port in parallel mode) |
+| `MAESTRO_SERVER_URL` | `http://127.0.0.1:9999`  | Base URL (port used as starting port in parallel mode) |
 | `MAESTRO_PLATFORM`   | `android`                | Target platform                    |
 | `MAESTRO_RUNNER_BIN` | `../../maestro-runner`   | Path to the maestro-runner binary  |
 

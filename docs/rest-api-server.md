@@ -4,9 +4,9 @@
 
 ## Security
 
-**The server has no authentication, and it listens on all network interfaces, not only on localhost.** Anyone who can reach the port can use it. Run it on a trusted network, or block the port with a firewall.
+**The server has no authentication.** By default it listens on `127.0.0.1` only. With `--host 0.0.0.0`, anyone who can reach the port can use it: do that only on a trusted network, or block the port with a firewall.
 
-A firewall does not stop a web page that is open in a browser on the server machine. Such a page can send requests to `localhost:9999`, and the server accepts them. Do not browse untrusted sites on that machine while the server runs.
+Neither the default nor a firewall stops a web page that is open in a browser on the server machine. Such a page can send requests to `127.0.0.1:9999`, and the server accepts them. Do not browse untrusted sites on that machine while the server runs.
 
 Web sessions raise the stakes. A client can:
 
@@ -30,6 +30,7 @@ maestro-runner server --browser chrome --window-size 390x844
 | Flag | Description | Env var |
 |------|-------------|---------|
 | `--port` | Port to listen on (default `9999`) | `MAESTRO_SERVER_PORT` |
+| `--host` | Address to listen on (default `127.0.0.1`; `0.0.0.0` accepts other machines) | `MAESTRO_SERVER_HOST` |
 | `--wait-for-idle-timeout` | How long to wait for the device to be idle, in ms (default `200`, `0` = off). Same flag as `test`. On iOS only `0` has an effect | `MAESTRO_WAIT_FOR_IDLE_TIMEOUT` |
 | `--headed` | Show the browser window (default is headless) | |
 | `--browser` | `chrome`, `chromium` or a path to the binary (default: a downloaded Chromium) | `MAESTRO_BROWSER` |
@@ -55,7 +56,7 @@ Errors are JSON: `{"error": "..."}`. An unknown session returns 404.
 ## Create a session
 
 ```bash
-curl -X POST http://localhost:9999/session \
+curl -X POST http://127.0.0.1:9999/session \
   -d '{"platformName":"android","deviceId":"emulator-5554","appId":"com.example.app"}'
 ```
 
@@ -85,7 +86,7 @@ If the client disconnects while the session is being created, the server closes 
 ## Run a step
 
 ```bash
-curl -X POST http://localhost:9999/session/$SESSION_ID/execute \
+curl -X POST http://127.0.0.1:9999/session/$SESSION_ID/execute \
   -d '{"type":"tapOn","selector":"Login"}'
 ```
 

@@ -19,7 +19,7 @@ class MaestroClient:
 
     Usage::
 
-        with MaestroClient("http://localhost:9999",
+        with MaestroClient("http://127.0.0.1:9999",
                            capabilities={"platformName": "android"}) as c:
             c.tap(text="Login")
             c.input_text("user@example.com")
@@ -27,7 +27,7 @@ class MaestroClient:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:9999",
+        base_url: str = "http://127.0.0.1:9999",
         capabilities: dict[str, Any] | None = None,
         timeout: float = 60.0,
     ) -> None:

@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -24,8 +26,15 @@ executing Maestro steps via JSON instead of YAML flow files.
 Examples:
   maestro-runner server
   maestro-runner server --port 9999
+  maestro-runner server --host 0.0.0.0   # accept other machines (no auth)
   maestro-runner --platform android server`,
 	Flags: []cli.Flag{
+		&cli.StringFlag{
+			Name:    "host",
+			Usage:   "Address to listen on; use 0.0.0.0 to accept connections from other machines (no authentication)",
+			Value:   "127.0.0.1",
+			EnvVars: []string{"MAESTRO_SERVER_HOST"},
+		},
 		&cli.IntFlag{
 			Name:    "port",
 			Usage:   "Port to listen on",
@@ -132,7 +141,8 @@ func runServer(c *cli.Context) error {
 	srv := server.New(newSessionDriverFactory(c, CreateDriver))
 
 	// Create HTTP server
-	addr := fmt.Sprintf(":%d", port)
+	host := c.String("host")
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	httpServer := &http.Server{
 		Addr:    addr,
 		Handler: srv.Handler(),
@@ -152,6 +162,9 @@ func runServer(c *cli.Context) error {
 	}()
 
 	fmt.Printf("maestro-runner server listening on %s\n", addr)
+	if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		fmt.Printf("WARNING: %s is reachable from other machines and has no authentication\n", addr)
+	}
 	fmt.Printf("  POST   /session              - Create a new session\n")
 	fmt.Printf("  POST   /session/{id}/execute  - Execute a step\n")
 	fmt.Printf("  GET    /session/{id}/screenshot - Take screenshot\n")

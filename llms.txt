@@ -70,7 +70,7 @@ maestro-runner replaces the execution engine with a single Go binary and fixes a
 
 ## REST API server
 
-- `maestro-runner server` runs steps over HTTP (default port 9999). No authentication; listens on all network interfaces
+- `maestro-runner server` runs steps over HTTP (default port 9999). No authentication; listens on 127.0.0.1 by default (`--host 0.0.0.0` for remote clients)
 - `POST /session` with `platformName` (`android`, `ios` or `web`), optional `deviceId`, `appId` (the URL for `web`) and `driver`; then `POST /session/{id}/execute` with one JSON step
 - Web flags: `--headed`, `--browser`, `--window-size` (alias `--screen-size`), `--user-data-dir`
 - Accepts a subset of the YAML commands. Details: docs/rest-api-server.md
