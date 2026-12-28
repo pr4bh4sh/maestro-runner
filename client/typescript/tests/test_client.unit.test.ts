@@ -182,6 +182,7 @@ describe("MaestroClient (unit)", () => {
   it.each<[Record<string, unknown>, Record<string, unknown>]>([
     [{ text: "OK" }, { selector: { text: "OK" } }],
     [{ id: "ok", index: 1 }, { selector: { id: "ok", index: "1" } }],
+    [{ selector: { text: "x", index: 0 } }, { selector: { text: "x", index: "0" } }],
     [
       { text: "x", below: { text: "y", index: 1 } },
       { selector: { text: "x", below: { text: "y", index: "1" } } },

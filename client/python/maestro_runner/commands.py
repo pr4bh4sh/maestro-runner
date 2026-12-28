@@ -102,12 +102,14 @@ def _index_as_string(value: Any) -> Any:
 def tap_on_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
     """Build a tapOn step from one ``tap_first_match`` entry.
 
-    An entry with a ``selector`` key keeps it as is. Otherwise every key that is
-    not a tapOn field, such as ``text`` or ``id``, goes into the selector.
+    An entry with a ``selector`` key keeps it, with each ``index`` as a string.
+    Otherwise every key that is not a tapOn field, such as ``text`` or ``id``,
+    goes into the selector.
     """
     step: dict[str, Any] = {"type": "tapOn"}
     if "selector" in candidate:
         step.update(candidate)
+        step["selector"] = _index_as_string(step["selector"])
     else:
         selector: dict[str, Any] = {}
         for key, value in candidate.items():

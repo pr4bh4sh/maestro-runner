@@ -76,13 +76,15 @@ function indexAsString(value: unknown): unknown {
 /**
  * Build a tapOn step from one `tapFirstMatch` entry.
  *
- * An entry with a `selector` key keeps it as is. Otherwise every key that is
- * not a tapOn field, such as `text` or `id`, goes into the selector.
+ * An entry with a `selector` key keeps it, with each `index` as a string.
+ * Otherwise every key that is not a tapOn field, such as `text` or `id`, goes
+ * into the selector.
  */
 export function tapOnCandidate(candidate: Record<string, unknown>): Step {
   const step: Step = { type: "tapOn" };
   if ("selector" in candidate) {
     Object.assign(step, candidate);
+    step.selector = indexAsString(step.selector);
   } else {
     const selector: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(candidate)) {
