@@ -502,10 +502,9 @@ func (fr *FlowRunner) runStep(idx int, step flow.Step, artifacts *report.Command
 	var result *core.CommandResult
 
 	switch s := step.(type) {
-	// Sleep step - handled by FlowRunner directly
+	// Sleep step - the same delay as wait, under its older name
 	case *flow.SleepStep:
-		time.Sleep(time.Duration(s.DurationMs) * time.Millisecond)
-		result = &core.CommandResult{Success: true, Message: fmt.Sprintf("Slept %dms", s.DurationMs)}
+		result = fr.executeWait(&flow.WaitStep{DurationMs: s.DurationMs})
 
 	// JS/Scripting steps - handled by ScriptEngine
 	case *flow.DefineVariablesStep:
@@ -1746,8 +1745,7 @@ func (fr *FlowRunner) runNestedStep(step flow.Step) *core.CommandResult {
 	var result *core.CommandResult
 	switch s := step.(type) {
 	case *flow.SleepStep:
-		time.Sleep(time.Duration(s.DurationMs) * time.Millisecond)
-		result = &core.CommandResult{Success: true, Message: fmt.Sprintf("Slept %dms", s.DurationMs)}
+		result = fr.executeWait(&flow.WaitStep{DurationMs: s.DurationMs})
 	case *flow.DefineVariablesStep:
 		result = fr.script.ExecuteDefineVariables(s)
 	case *flow.RunScriptStep:
@@ -2364,15 +2362,16 @@ func jsErrorSummary(logs []report.ConsoleLog) string {
 		len(errs), strings.Join(errs, "\n"))
 }
 
-// executeWait pauses the flow for the step's duration. It waits on the run
-// context so a cancelled run (Ctrl-C) stops the wait immediately instead of
-// blocking for the full duration. A zero duration is a no-op success.
+// executeWait pauses the flow for the step's duration, for wait and sleep. It
+// waits on the run context so a runFlow timeout or a cancelled run stops the
+// wait immediately instead of blocking for the full duration. A zero or
+// negative duration is a no-op success.
 func (fr *FlowRunner) executeWait(step *flow.WaitStep) *core.CommandResult {
 	if step.DurationMs <= 0 {
 		return &core.CommandResult{Success: true, Message: "wait: 0ms"}
 	}
-	d := time.Duration(step.DurationMs) * time.Millisecond
-	timer := time.NewTimer(d)
+	start := time.Now()
+	timer := time.NewTimer(time.Duration(step.DurationMs) * time.Millisecond)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
@@ -2380,7 +2379,7 @@ func (fr *FlowRunner) executeWait(step *flow.WaitStep) *core.CommandResult {
 	case <-fr.ctx.Done():
 		return &core.CommandResult{
 			Success: false,
-			Message: fmt.Sprintf("wait interrupted after %dms", step.DurationMs),
+			Message: fmt.Sprintf("wait interrupted after %dms", time.Since(start).Milliseconds()),
 			Error:   fr.ctx.Err(),
 		}
 	}

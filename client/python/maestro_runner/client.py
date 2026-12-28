@@ -292,12 +292,14 @@ class MaestroClient:
     def tap_first_match(
         self, selectors: list[dict[str, Any]], *, step: str = ""
     ) -> ExecutionResult:
-        """Try each selector in order; return on the first successful tap."""
+        """Try each selector in order; return on the first successful tap.
+
+        Each entry is a selector such as ``{"text": "OK"}`` or ``{"id": "ok"}``.
+        ``{"selector": ...}`` works too.
+        """
         last_result = None
         for sel in selectors:
-            tap_step = {"type": "tapOn", "optional": True}
-            tap_step.update(sel)
-            result = self.execute_step(tap_step)
+            result = self.execute_step(commands.tap_on_candidate(sel))
             if result.success:
                 logger.info("tap_first_match: matched selector %s (step=%s)", sel, step)
                 return result

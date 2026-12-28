@@ -621,6 +621,10 @@ func (d *Driver) Execute(step flow.Step) *core.CommandResult {
 		result = d.eraseText(s)
 	case *flow.HideKeyboardStep:
 		result = d.hideKeyboard(s)
+	case *flow.IsKeyboardVisibleStep:
+		visible := d.isKeyboardVisible()
+		result = successResult(fmt.Sprintf("%t", visible), nil)
+		result.Data = visible
 	case *flow.InputRandomStep:
 		result = d.inputRandom(s)
 
@@ -1101,7 +1105,7 @@ const browserPageClass = "android.webkit.WebView"
 // com.android.chrome:id/url_bar). The page is left to CDP, so a text on the
 // page is not looked up twice. Text and id selectors only.
 func (d *Driver) findBrowserUIOnce(sel flow.Selector) (*core.ElementInfo, error) {
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		return nil, fmt.Errorf("element '%s' not found via CDP: %w", sel.Describe(), errNotInBrowserUI)
 	}
 	xml, err := d.screenXML()
@@ -1282,7 +1286,7 @@ func (d *Driver) findElementForTap(sel flow.Selector, optional bool, stepTimeout
 	}
 
 	// Index selectors need page source (native APIs return single match)
-	if sel.HasNonZeroIndex() {
+	if sel.HasIndex() {
 		return d.findElementWithOptions(sel, optional, stepTimeoutMs, false, false)
 	}
 
@@ -1445,7 +1449,7 @@ func (d *Driver) findElementWithContext(ctx context.Context, sel flow.Selector, 
 		}
 
 		// Handle index selectors via page source (need all matches to pick Nth)
-		if sel.HasNonZeroIndex() {
+		if sel.HasIndex() {
 			return d.findElementByPageSourceWithContext(ctx, sel)
 		}
 
@@ -1583,7 +1587,7 @@ func (d *Driver) findElementOnce(sel flow.Selector) (*uiautomator2.Element, *cor
 	}
 
 	// Handle index selectors with single page source fetch
-	if sel.HasNonZeroIndex() {
+	if sel.HasIndex() {
 		return d.findElementByPageSourceOnce(sel)
 	}
 
@@ -1806,14 +1810,8 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 	if anchorSelector != nil {
 		_, anchorFilterType := getRelativeFilter(*anchorSelector)
 		if anchorFilterType != filterNone {
-			_, anchorInfo, err := d.findElementRelativeWithElements(*anchorSelector, allElements)
-			if err == nil && anchorInfo != nil {
-				anchors = []*ParsedElement{{
-					Text:      anchorInfo.Text,
-					Bounds:    anchorInfo.Bounds,
-					Enabled:   anchorInfo.Enabled,
-					Displayed: anchorInfo.Visible,
-				}}
+			if anchor, err := d.relativeElement(*anchorSelector, allElements); err == nil {
+				anchors = []*ParsedElement{anchor}
 			}
 		} else {
 			picked, err := core.PickAnchor(anchorMatches(allElements, *anchorSelector), anchorSelector.Index, elementBounds)
@@ -1867,8 +1865,12 @@ func (d *Driver) resolveRelativeSelector(sel flow.Selector) (*core.ElementInfo, 
 	}, nil
 }
 
-// findElementRelativeWithElements resolves a relative selector using pre-parsed elements.
-func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements []*ParsedElement) (*uiautomator2.Element, *core.ElementInfo, error) {
+// relativeElement resolves a relative selector using pre-parsed elements to the
+// element it matches. As an anchor of another relative selector it keeps its
+// place in the tree, so childOf and containsChild around it mean the same as
+// around an anchor matched directly; a copy holding only its bounds also
+// counted the element itself as containing itself.
+func (d *Driver) relativeElement(sel flow.Selector, allElements []*ParsedElement) (*ParsedElement, error) {
 	anchorSelector, filterType := getRelativeFilter(sel)
 
 	baseSel := flow.Selector{
@@ -1894,19 +1896,13 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 	if anchorSelector != nil {
 		_, anchorFilterType := getRelativeFilter(*anchorSelector)
 		if anchorFilterType != filterNone {
-			_, anchorInfo, err := d.findElementRelativeWithElements(*anchorSelector, allElements)
-			if err == nil && anchorInfo != nil {
-				anchors = []*ParsedElement{{
-					Text:      anchorInfo.Text,
-					Bounds:    anchorInfo.Bounds,
-					Enabled:   anchorInfo.Enabled,
-					Displayed: anchorInfo.Visible,
-				}}
+			if anchor, err := d.relativeElement(*anchorSelector, allElements); err == nil {
+				anchors = []*ParsedElement{anchor}
 			}
 		} else {
 			picked, err := core.PickAnchor(anchorMatches(allElements, *anchorSelector), anchorSelector.Index, elementBounds)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			anchors = picked
 			if filterType == filterChildOf && strings.TrimSpace(anchorSelector.Index) == "" && !anchorSelector.HasElementCriteria() && len(anchorSelector.ContainsDescendants) > 0 {
@@ -1926,7 +1922,7 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 		}
 		candidates = matchingCandidates
 	} else if anchorSelector != nil {
-		return nil, nil, fmt.Errorf("anchor element not found")
+		return nil, fmt.Errorf("anchor element not found")
 	}
 
 	if len(sel.ContainsDescendants) > 0 {
@@ -1934,15 +1930,23 @@ func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements 
 	}
 
 	if len(candidates) == 0 {
-		return nil, nil, fmt.Errorf("no elements match relative criteria")
+		return nil, fmt.Errorf("no elements match relative criteria")
 	}
 
 	candidates = SortCandidates(candidates, sel.Index)
 
 	if err := core.IndexError(len(candidates), sel.Index); err != nil {
+		return nil, err
+	}
+	return selectRelativeCandidate(candidates, sel.Index, filterType), nil
+}
+
+// findElementRelativeWithElements resolves a relative selector using pre-parsed elements.
+func (d *Driver) findElementRelativeWithElements(sel flow.Selector, allElements []*ParsedElement) (*uiautomator2.Element, *core.ElementInfo, error) {
+	selected, err := d.relativeElement(sel, allElements)
+	if err != nil {
 		return nil, nil, err
 	}
-	selected := selectRelativeCandidate(candidates, sel.Index, filterType)
 
 	clickableElem := GetClickableElement(selected)
 
@@ -2344,8 +2348,20 @@ const snapshotPollGap = 50 * time.Millisecond
 // from one whole-screen read matched on the host. Relative, index and CSS
 // selectors keep their own paths.
 func checksBySnapshot(sel flow.Selector) bool {
-	return !sel.HasRelativeSelector() && !sel.HasNonZeroIndex() && sel.CSS == "" &&
+	return !sel.HasRelativeSelector() && !sel.HasIndex() && sel.CSS == "" &&
 		(sel.Text != "" || sel.ID != "")
+}
+
+// checksBrowserUI reports whether a browser-mode command also looks for sel
+// in the browser's own UI (findBrowserUIOnce, which takes the first match
+// outside the page). It is checksBySnapshot with index 0 let through: only
+// native finds count index 0 by position, and a browser's address bar asked
+// for with index 0 must still be found.
+func checksBrowserUI(sel flow.Selector) bool {
+	if !sel.HasNonZeroIndex() {
+		sel.Index = ""
+	}
+	return checksBySnapshot(sel)
 }
 
 // findVisibleOnce reads every window's tree once and returns the first

@@ -692,6 +692,17 @@ func TestWaitForAnimationToEnd(t *testing.T) {
 	}
 }
 
+func TestWaitForAnimationToEnd_ReportsCaptureError(t *testing.T) {
+	server := mockAppiumServerForDriver()
+	driver := createTestAppiumDriver(server)
+	server.Close() // every screenshot fails from here on
+
+	res := driver.waitForAnimationToEnd(&flow.WaitForAnimationToEndStep{BaseStep: flow.BaseStep{TimeoutMs: 100}})
+	if res.Success || res.Error == nil || !strings.Contains(res.Message, res.Error.Error()) {
+		t.Errorf("success=%v error %v, message %q; want a failure that names the capture error", res.Success, res.Error, res.Message)
+	}
+}
+
 func TestWaitUntilVisible(t *testing.T) {
 	server := mockAppiumServerForDriver()
 	defer server.Close()
