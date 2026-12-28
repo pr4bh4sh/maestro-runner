@@ -1683,25 +1683,27 @@ func (d *Driver) eraseTextBrowser(chars int) *core.CommandResult {
 func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
 	// While the keyboard is shown for the focused window, BACK is taken by the
 	// keyboard and the app never sees it. ESC is not: most keyboards pass it
-	// on, and the app can act on it, closing a dialog for example (#303). So
+	// on, and the app can act on it, closing a dialog for example (#23). So
 	// BACK is the key, sent once and only after confirming the keyboard is up
 	// and belongs to the window that has focus; with no keyboard BACK would
-	// navigate (#42).
+	// reach the app and navigate it.
 	if !d.isKeyboardVisible() {
 		return successResult("Keyboard not visible", nil)
 	}
 	if d.imeServesFocusedWindow() {
-		if err := d.client.PressKeyCode(uiautomator2.KeyCodeBack); err == nil && d.waitKeyboardHidden() {
+		if err := d.client.PressKeyCode(uiautomator2.KeyCodeBack); err != nil {
+			logger.Warn("[devicelab] hideKeyboard: pressing back failed: %v", err)
+		} else if d.waitKeyboardHidden() {
 			return successResult("Keyboard hidden", nil)
 		}
 		return successResult("Hide keyboard (dismissal not confirmed)", nil)
 	}
-	// The keyboard reads as shown but not for the focused window: right after
-	// an app switch the previous app's keyboard can linger. BACK would go to
-	// the app in front and navigate it, so the agent sends ESC instead, which
-	// some keyboards honour.
+	// The keyboard reads as shown but not for the focused window (or dumpsys
+	// could not be read): right after an app switch the previous app's
+	// keyboard can linger. Any key would go to the app in front, BACK
+	// navigating it and ESC possibly closing a dialog on it, so none is sent;
+	// a lingering keyboard usually closes on its own.
 	logger.Info("[devicelab] hideKeyboard: the keyboard does not belong to the focused window — not pressing back")
-	_ = d.client.HideKeyboard()
 	if d.waitKeyboardHidden() {
 		return successResult("Keyboard hidden", nil)
 	}

@@ -1015,15 +1015,34 @@ func TestHideKeyboard_NoDevice_SucceedsImmediately(t *testing.T) {
 	}
 }
 
-// keyboardShell reports the keyboard up until closed is set. The keyboard
-// serves com.app's process; focus is on focusPkg (com.app when empty).
+// keyboardShell reports the keyboard up until closed is set, or, with
+// closesAlone, after the first visibility check. The keyboard serves com.app's
+// process; focus is on focusPkg (com.app when empty). ime, cmdline and focus,
+// when set, replace the input_method dump, the client's cmdline and the
+// mCurrentFocus line.
 type keyboardShell struct {
-	closed   bool
-	focusPkg string
+	closed      bool
+	closesAlone bool
+	checks      int
+	focusPkg    string
+
+	ime, cmdline, focus string
 }
 
 func (k *keyboardShell) Shell(cmd string) (string, error) {
+	if cmd == "dumpsys window InputMethod" {
+		k.checks++
+		if k.closesAlone && k.checks > 1 {
+			k.closed = true
+		}
+	}
 	switch {
+	case k.ime != "" && cmd == "dumpsys input_method":
+		return k.ime, nil
+	case k.cmdline != "" && strings.HasPrefix(cmd, "cat /proc/4242/cmdline"):
+		return k.cmdline, nil
+	case k.focus != "" && strings.Contains(cmd, "mCurrentFocus"):
+		return k.focus, nil
 	case strings.HasPrefix(cmd, "cat /proc/4242/cmdline"):
 		return "com.app\x00", nil
 	case strings.Contains(cmd, "mCurrentFocus"):
@@ -1039,12 +1058,14 @@ func (k *keyboardShell) Shell(cmd string) (string, error) {
 		"mInputShown=true\n    touchable region=SkRegion((0,1428,1080,2340))", nil
 }
 
-// escKeyboardClient closes the keyboard on ESC, on BACK, or never.
+// escKeyboardClient closes the keyboard on ESC, on BACK, or never; pressErr
+// makes every key press fail.
 type escKeyboardClient struct {
 	*trackingClient
 	shell       *keyboardShell
 	closesOnEsc bool
 	closesOnKey int
+	pressErr    error
 	escCount    int
 }
 
@@ -1058,6 +1079,9 @@ func (c *escKeyboardClient) HideKeyboard() error {
 
 func (c *escKeyboardClient) PressKeyCode(code int) error {
 	_ = c.trackingClient.PressKeyCode(code)
+	if c.pressErr != nil {
+		return c.pressErr
+	}
 	if code == c.closesOnKey {
 		c.shell.closed = true
 	}
@@ -1069,23 +1093,27 @@ func TestHideKeyboard_BackOnlyWhileKeyboardIsUp(t *testing.T) {
 	for name, tc := range map[string]struct {
 		closesOnEsc bool
 		closesOnKey int
+		closesAlone bool
+		pressErr    error
 		focusPkg    string
 		wantKeys    []int
 		wantEsc     int
 		wantMsg     string
 	}{
-		// ESC reaches the app, which may close a dialog on it (#303), so the
+		// ESC reaches the app, which may close a dialog on it (#23), so the
 		// focused app's keyboard gets BACK and never ESC.
 		"keyboard closes on BACK": {closesOnKey: uiautomator2.KeyCodeBack, wantKeys: back, wantMsg: "Keyboard hidden"},
 		"keyboard ignores BACK":   {wantKeys: back, wantMsg: "not confirmed"},
 		"ESC is not tried first":  {closesOnEsc: true, wantKeys: back, wantMsg: "not confirmed"},
+		"BACK fails to send":      {closesOnKey: uiautomator2.KeyCodeBack, pressErr: errors.New("agent gone"), wantKeys: back, wantMsg: "not confirmed"},
 		// Just after an app switch: the previous app's keyboard still reads
-		// as shown while another app has focus. BACK would navigate that app.
-		"keyboard left by another app":              {focusPkg: "com.other", wantEsc: 1, wantMsg: "not the focused app's"},
-		"keyboard left by another app, honours ESC": {focusPkg: "com.other", closesOnEsc: true, wantEsc: 1, wantMsg: "Keyboard hidden"},
+		// as shown while another app has focus. Any key goes to that app:
+		// BACK navigates it, ESC may close a dialog on it. So none is sent.
+		"keyboard left by another app":                   {focusPkg: "com.other", closesOnEsc: true, wantMsg: "not the focused app's"},
+		"keyboard left by another app, closes by itself": {focusPkg: "com.other", closesAlone: true, wantMsg: "Keyboard hidden"},
 	} {
-		shell := &keyboardShell{focusPkg: tc.focusPkg}
-		client := &escKeyboardClient{trackingClient: newTrackingClient(), shell: shell, closesOnEsc: tc.closesOnEsc, closesOnKey: tc.closesOnKey}
+		shell := &keyboardShell{focusPkg: tc.focusPkg, closesAlone: tc.closesAlone}
+		client := &escKeyboardClient{trackingClient: newTrackingClient(), shell: shell, closesOnEsc: tc.closesOnEsc, closesOnKey: tc.closesOnKey, pressErr: tc.pressErr}
 		driver := New(client, &core.PlatformInfo{}, shell)
 
 		res := driver.hideKeyboard(&flow.HideKeyboardStep{})
@@ -1097,6 +1125,29 @@ func TestHideKeyboard_BackOnlyWhileKeyboardIsUp(t *testing.T) {
 		}
 		if fmt.Sprint(client.pressKeyCodes) != fmt.Sprint(tc.wantKeys) {
 			t.Errorf("%s: keys %v, want %v (BACK once, only for the focused app's keyboard)", name, client.pressKeyCodes, tc.wantKeys)
+		}
+	}
+}
+
+// imeServesFocusedWindow answers true only when the input method's client
+// process is the focused window's app; anything it cannot match is false.
+func TestImeServesFocusedWindow_Parsing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		shell keyboardShell
+		want  bool
+	}{
+		"keyboard serves the focused app": {want: true},
+		"no window has focus":             {shell: keyboardShell{focus: "  mCurrentFocus=null"}},
+		"no input method client":          {shell: keyboardShell{ime: "mInputShown=true\nmCurClient=null"}},
+		// A popup's window title names no package, so it cannot be matched to
+		// the client and reads as not the client's.
+		"popup window has focus": {shell: keyboardShell{focus: "  mCurrentFocus=Window{9e1c2a u0 PopupWindow:4f0b6d1}"}},
+		// A ":remote" process runs in its app's package.
+		"client is a :remote process": {shell: keyboardShell{cmdline: "com.app:remote\x00"}, want: true},
+	} {
+		driver := New(newTrackingClient(), &core.PlatformInfo{}, &tc.shell)
+		if got := driver.imeServesFocusedWindow(); got != tc.want {
+			t.Errorf("%s: imeServesFocusedWindow() = %v, want %v", name, got, tc.want)
 		}
 	}
 }
