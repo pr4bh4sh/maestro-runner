@@ -4,13 +4,14 @@
     {
       "id": 1,
       "prompt": "Set up the Android emulator so I can run the e2e tests.",
-      "expected_output": "Reuses the existing ci35 AVD and the already-running emulator. Checks that the system image and the AVD already exist and skips both the sdkmanager download and the AVD copy; does not launch a second emulator instance. Waits for boot, disables animations, and reports the serial.",
+      "expected_output": "Reuses the existing ci35 AVD and the already-running emulator. Checks that the system image and the AVD already exist and skips both the sdkmanager download and the AVD copy; when it has to start the emulator, starts it with -wipe-data; does not launch a second emulator instance. Waits for boot, disables animations, and reports the serial.",
       "files": [],
       "assertions": [
         "Response checks whether the system image already exists before calling sdkmanager, and does NOT download it when present",
-        "Response checks whether the ci35 AVD already exists and does NOT re-create or wipe it when present",
+        "Response checks whether the ci35 AVD already exists and does NOT re-create it when present",
         "Response checks whether an emulator is already running and does NOT start a second instance",
         "Response boots without loading a snapshot (-no-snapshot-load)",
+        "Response starts a new emulator with -wipe-data, so no contacts or apps from earlier runs remain",
         "Response launches with the emulator window visible (does NOT use -no-window)",
         "Response reports the serial by querying adb devices rather than assuming 5554"
       ]
