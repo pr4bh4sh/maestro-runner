@@ -210,32 +210,24 @@ func (s *Server) handleExecute(w http.ResponseWriter, r *http.Request) {
 		serverTracef(
 			"server execute worker=%s session=%s status=%d duration_ms=%d error=%q raw_step=%s",
 			serverWorkerID(), sessionID, http.StatusBadRequest, time.Since(started).Milliseconds(),
-			err.Error(), trimForLog(redactStepForLog(body), 280),
+			err.Error(), trimForLog(string(body), 280),
 		)
 		return
 	}
 
 	serverTracef(
 		"server execute request worker=%s session=%s step=%q payload=%s",
-		serverWorkerID(), sessionID, stepName(step), trimForLog(redactStepForLog(body), 320),
+		serverWorkerID(), sessionID, stepName(step), trimForLog(string(body), 320),
 	)
 	result := sess.Driver.Execute(step)
 	status := "passed"
 	if !result.Success {
 		status = "failed"
 	}
-	message := result.Message
-	// Some drivers echo the typed text in the message ("Entered text: ...").
-	switch st := step.(type) {
-	case *flow.InputTextStep:
-		message = redactText(message, st.Text)
-	case *flow.SetClipboardStep:
-		message = redactText(message, st.Text)
-	}
 	serverTracef(
 		"server execute response worker=%s session=%s step=%q status=%s duration_ms=%d message=%s",
 		serverWorkerID(), sessionID, stepName(step), status, time.Since(started).Milliseconds(),
-		trimForLog(message, 220),
+		trimForLog(result.Message, 220),
 	)
 	writeJSON(w, http.StatusOK, result)
 }
@@ -379,44 +371,6 @@ func trimForLog(value string, maxLen int) string {
 		return trimmed
 	}
 	return trimmed[:maxLen] + "..."
-}
-
-// redactStepForLog returns the step JSON for a console trace with the text of
-// inputText and setClipboard replaced by "***", since it can be a password.
-// Anything it cannot parse is returned as is.
-func redactStepForLog(body []byte) string {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
-		return string(body)
-	}
-	// encoding/json matches field names case-insensitively, so "Type" and
-	// "Text" count too.
-	var stepType string
-	for key, raw := range fields {
-		if strings.EqualFold(key, "type") {
-			_ = json.Unmarshal(raw, &stepType)
-		}
-	}
-	if stepType != "inputText" && stepType != "setClipboard" {
-		return string(body)
-	}
-	for key := range fields {
-		if strings.EqualFold(key, "text") {
-			fields[key] = json.RawMessage(`"***"`)
-		}
-	}
-	redacted, err := json.Marshal(fields)
-	if err != nil {
-		return string(body)
-	}
-	return string(redacted)
-}
-
-func redactText(message, secret string) string {
-	if secret == "" {
-		return message
-	}
-	return strings.ReplaceAll(message, secret, "***")
 }
 
 func stepName(step flow.Step) string {
