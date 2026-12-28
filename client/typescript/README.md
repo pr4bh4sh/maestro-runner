@@ -103,7 +103,7 @@ npm run test:device:ios
 | `setPermissions()`    | Grant/deny app permissions (`setPermissions`) |
 | `resetPermissions()`  | Reset browser permissions (`resetPermissions`) |
 | `evalWebViewScript()` | Run JS in a mobile WebView via CDP (`evalWebViewScript`) |
-| `runWebViewScript()`  | Load & run a JS file in a mobile WebView via CDP (`runWebViewScript`) |
+| `runWebViewScript()`  | Load & run a JS file in a mobile WebView; the REST server rejects it (`runWebViewScript`) |
 | `doubleTapOn()`       | Double-tap on an element (`doubleTapOn`) |
 | `longPressOn()`       | Long-press on an element (`longPressOn`) |
 | `dragAndDrop()`       | Drag one element onto another (`dragAndDrop`) |
@@ -131,6 +131,11 @@ npm run test:device:ios
 | `clearConsoleLogs()`  | Clear browser console logs (`clearConsoleLogs`) |
 | `assertNoJSErrors()`  | Assert no console JS errors (`assertNoJSErrors`) |
 | `mockNetwork()`       | Mock a network request (`mockNetwork`) |
+
+The REST server still rejects `runScript`, `evalScript`, `assertScreenshot`,
+`assertWithAI` and `runWebViewScript`, so these five methods throw `MaestroError`.
+`runWebViewScript` reads its file on the server machine; use `evalWebViewScript` to send
+the script inline.
 
 Any step type not listed here can still be sent via `executeStep({ type: "...", ... })` —
 the client forwards the raw step dict straight to the server, which supports ~90 step

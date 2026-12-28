@@ -262,12 +262,10 @@ const res = await client.evalWebViewScript(
   "document.querySelector('h1')?.innerText",
   { output: "title" },
 );
-
-await client.runWebViewScript("scripts/login.js", {
-  env: { USERNAME: "alice" },   // injected as window.__env
-  output: "result",
-});
 ```
+
+`runWebViewScript` loads its file on the server machine, so the REST server rejects it
+(`MaestroError`); send the script inline with `evalWebViewScript`.
 
 ## 11. More step types
 
@@ -316,6 +314,10 @@ await client.mockNetwork({
   response: { status: 200, body: '{"id":1}' },
 });
 ```
+
+> The REST server still rejects `runScript`, `evalScript`, `assertScreenshot`,
+> `assertWithAI` and `runWebViewScript` with HTTP 400, so these five methods throw
+> `MaestroError`. These step types run only in YAML flows.
 
 Not every server step type has a typed method — but `executeStep({ type: "...", ... })`
 forwards any raw step dict to the server, which supports ~90 step types in total.

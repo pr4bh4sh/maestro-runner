@@ -1,6 +1,6 @@
 /** Command builders — produce step JSON for the REST API. */
 
-import type { ElementSelector } from "./models";
+import { ElementSelector } from "./models";
 
 type Step = Record<string, unknown>;
 type SelectorValue = string | Record<string, unknown>;
@@ -262,6 +262,7 @@ export function runWebViewScript(
 function coordOrSelector(
   v: string | { text?: string; id?: string; selector?: ElementSelector },
 ): SelectorValue {
+  if (v instanceof ElementSelector) return v.toDict();
   return typeof v === "string" ? v : selectorValue(v);
 }
 
@@ -362,9 +363,7 @@ export function assertScreenshot(opts: {
 }): Step {
   const step: Step = { type: "assertScreenshot" };
   if (opts.path != null) step.path = opts.path;
-  if (opts.cropOn != null) {
-    step.cropOn = typeof opts.cropOn === "string" ? opts.cropOn : selectorValue(opts.cropOn);
-  }
+  if (opts.cropOn != null) step.cropOn = coordOrSelector(opts.cropOn);
   if (opts.thresholdPercentage != null) step.thresholdPercentage = opts.thresholdPercentage;
   if (opts.optional) step.optional = true;
   if (opts.label != null) step.label = opts.label;
@@ -378,9 +377,7 @@ export function takeScreenshot(opts: {
 }): Step {
   const step: Step = { type: "takeScreenshot" };
   if (opts.path != null) step.path = opts.path;
-  if (opts.cropOn != null) {
-    step.cropOn = typeof opts.cropOn === "string" ? opts.cropOn : selectorValue(opts.cropOn);
-  }
+  if (opts.cropOn != null) step.cropOn = coordOrSelector(opts.cropOn);
   if (opts.label != null) step.label = opts.label;
   return step;
 }
