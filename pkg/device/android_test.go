@@ -2,92 +2,78 @@ package device
 
 import (
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
 
-// skipIfNoDevice skips the test if no device is connected.
-func skipIfNoDevice(t *testing.T) {
+// testDeviceEnv names the one device that tests may install, uninstall and
+// remove packages on. Without it, every test that needs a device is skipped.
+const testDeviceEnv = "MAESTRO_TEST_DEVICE"
+
+// testDevice returns the device named by testDeviceEnv, or skips the test. It
+// never picks one from adb's list: that can be somebody's phone (#74).
+func testDevice(t *testing.T) *AndroidDevice {
 	t.Helper()
-	cmd := exec.Command("adb", "devices")
-	out, err := cmd.Output()
+	serial := os.Getenv(testDeviceEnv)
+	if serial == "" {
+		t.Skipf("%s is not set: it names the device this test changes", testDeviceEnv)
+	}
+	device, err := New(serial)
 	if err != nil {
-		t.Skip("adb not available")
+		t.Fatalf("%s=%s: %v", testDeviceEnv, serial, err)
 	}
-	lines := strings.Split(string(out), "\n")
-	deviceCount := 0
-	for _, line := range lines {
-		if strings.Contains(line, "\tdevice") {
-			deviceCount++
-		}
-	}
-	if deviceCount == 0 {
-		t.Skip("no device connected")
-	}
+	return device
 }
 
 func TestListDevices_Real(t *testing.T) {
-	skipIfNoDevice(t)
+	want := testDevice(t).Serial()
 
 	devices, err := ListDevices()
 	if err != nil {
 		t.Fatalf("ListDevices failed: %v", err)
 	}
-
-	if len(devices) == 0 {
-		t.Fatal("expected at least one device")
+	for _, d := range devices {
+		if d.Serial == want {
+			if d.State != "device" {
+				t.Errorf("expected state 'device', got %s", d.State)
+			}
+			return
+		}
 	}
-
-	// Check first device has valid fields
-	d := devices[0]
-	if d.Serial == "" {
-		t.Error("device serial is empty")
-	}
-	if d.State != "device" {
-		t.Errorf("expected state 'device', got %s", d.State)
-	}
+	t.Errorf("%s is not in %+v", want, devices)
 }
 
 func TestFirstAvailable_Real(t *testing.T) {
-	skipIfNoDevice(t)
+	want := testDevice(t).Serial()
+	// Show FirstAvailable only that device, so that it asks no other one.
+	withFakeExec(t, func(name string, args ...string) *exec.Cmd {
+		if len(args) == 1 && args[0] == "devices" {
+			return exec.Command("printf", "%s", "List of devices attached\n"+want+"\tdevice\n")
+		}
+		return exec.Command(name, args...)
+	})
 
 	device, err := FirstAvailable()
 	if err != nil {
 		t.Fatalf("FirstAvailable failed: %v", err)
 	}
-
-	if device.Serial() == "" {
-		t.Error("device serial is empty")
+	if device.Serial() != want {
+		t.Errorf("serial = %s, want %s", device.Serial(), want)
 	}
 }
 
 func TestAndroidDevice_New(t *testing.T) {
-	skipIfNoDevice(t)
-
-	devices, _ := ListDevices()
-	if len(devices) == 0 {
-		t.Skip("no device")
-	}
-
-	device, err := New(devices[0].Serial)
-	if err != nil {
-		t.Fatalf("New failed: %v", err)
-	}
-
-	if device.Serial() != devices[0].Serial {
-		t.Errorf("expected serial %s, got %s", devices[0].Serial, device.Serial())
+	device := testDevice(t)
+	if want := os.Getenv(testDeviceEnv); device.Serial() != want {
+		t.Errorf("expected serial %s, got %s", want, device.Serial())
 	}
 }
 
 func TestAndroidDevice_Shell(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Run a simple shell command
 	out, err := device.Shell("echo hello")
@@ -101,12 +87,7 @@ func TestAndroidDevice_Shell(t *testing.T) {
 }
 
 func TestAndroidDevice_Info(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	info, err := device.Info()
 	if err != nil {
@@ -127,12 +108,7 @@ func TestAndroidDevice_Info(t *testing.T) {
 }
 
 func TestAndroidDevice_IsInstalled(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Check for a package that should exist on all Android devices
 	if !device.IsInstalled("com.android.settings") {
@@ -146,12 +122,7 @@ func TestAndroidDevice_IsInstalled(t *testing.T) {
 }
 
 func TestAndroidDevice_Forward(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Find a free port
 	port, err := findFreePort(7001, 7100)
@@ -171,12 +142,7 @@ func TestAndroidDevice_Forward(t *testing.T) {
 }
 
 func TestAndroidDevice_SocketPath(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	socketPath := device.DefaultSocketPath()
 	expected := "/tmp/uia2-" + device.Serial() + ".sock"
@@ -197,12 +163,7 @@ func TestAndroidDevice_SocketPath(t *testing.T) {
 }
 
 func TestAndroidDevice_ForwardSocket(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	socketPath := "/tmp/test-uia2-" + device.Serial() + ".sock"
 
@@ -218,12 +179,7 @@ func TestAndroidDevice_ForwardSocket(t *testing.T) {
 }
 
 func TestAndroidDevice_RemoveAllForwards(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Create a forward first
 	port, _ := findFreePort(7101, 7200)
@@ -238,12 +194,7 @@ func TestAndroidDevice_RemoveAllForwards(t *testing.T) {
 }
 
 func TestAndroidDevice_UIAutomator2NotInstalled(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Check if UIAutomator2 is installed
 	serverInstalled := device.IsInstalled(UIAutomator2Server)
@@ -263,12 +214,7 @@ func TestAndroidDevice_UIAutomator2NotInstalled(t *testing.T) {
 }
 
 func TestAndroidDevice_StopUIAutomator2(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// StopUIAutomator2 should not error even if not running
 	if err := device.StopUIAutomator2(); err != nil {
@@ -277,12 +223,7 @@ func TestAndroidDevice_StopUIAutomator2(t *testing.T) {
 }
 
 func TestAndroidDevice_IsUIAutomator2Running(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Should return false when not started
 	if device.IsUIAutomator2Running() {
@@ -291,12 +232,7 @@ func TestAndroidDevice_IsUIAutomator2Running(t *testing.T) {
 }
 
 func TestAndroidDevice_StartUIAutomator2(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Check if UIAutomator2 is installed
 	if !device.IsInstalled(UIAutomator2Server) || !device.IsInstalled(UIAutomator2Test) {
@@ -335,12 +271,7 @@ func TestAndroidDevice_StartUIAutomator2(t *testing.T) {
 }
 
 func TestAndroidDevice_Install_Uninstall(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Use settings APK for testing (less critical than UIAutomator2)
 	apkPath := "../../drivers/android/settings_apk-debug.apk"
@@ -380,12 +311,7 @@ func TestAndroidDevice_Install_Uninstall(t *testing.T) {
 }
 
 func TestAndroidDevice_InstallUIAutomator2(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// This should be a no-op if already installed
 	if err := device.InstallUIAutomator2("../../drivers/android"); err != nil {
@@ -411,12 +337,7 @@ func TestAndroidDevice_New_InvalidSerial(t *testing.T) {
 }
 
 func TestAndroidDevice_adb_Error(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// Run invalid shell command
 	_, _ = device.Shell("exit 1")
@@ -425,12 +346,7 @@ func TestAndroidDevice_adb_Error(t *testing.T) {
 }
 
 func TestAndroidDevice_UninstallUIAutomator2(t *testing.T) {
-	skipIfNoDevice(t)
-
-	device, err := FirstAvailable()
-	if err != nil {
-		t.Fatalf("FirstAvailable failed: %v", err)
-	}
+	device := testDevice(t)
 
 	// First ensure UIAutomator2 is installed
 	if err := device.InstallUIAutomator2("../../drivers/android"); err != nil {
