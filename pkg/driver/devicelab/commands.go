@@ -50,7 +50,7 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// element the keyboard leaves showing, so only a fully covered element
 	// fails there; every other tap aims at the centre.
 	agentPlaced := (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" &&
-		!step.Selector.HasRelativeSelector() && !step.Selector.HasNonZeroIndex() && !d.isBrowserMode()
+		!step.Selector.HasRelativeSelector() && !step.Selector.HasIndex() && !d.isBrowserMode()
 	covering := keyboardStillCovering
 	if agentPlaced {
 		covering = keyboardCoversAll
@@ -65,10 +65,18 @@ func (d *Driver) tapOn(step *flow.TapOnStep) *core.CommandResult {
 	// selectors through this path gives them the same tree-signature
 	// settle that text selectors get (agent's findAndClick → findElement
 	// with settle=true), so id taps don't fire mid-animation. The agent taps
-	// its first match, so a non-zero index goes to the page-source lookup
-	// below, which counts matches by position (#260).
+	// a match of its own choosing, clickable ones first, so a written index
+	// goes to the page-source lookup below, which counts matches by position
+	// (https://github.com/devicelab-dev/maestro-runner/issues/260), index 0 included
+	// (https://github.com/devicelab-dev/maestro-runner/issues/306).
+	// In a browser the page is asked over CDP, which reads the index itself;
+	// only a non-zero one leaves here.
+	indexByPosition := step.Selector.HasIndex()
+	if d.isBrowserMode() {
+		indexByPosition = step.Selector.HasNonZeroIndex()
+	}
 	if (step.Selector.Text != "" || step.Selector.ID != "") && step.Point == "" &&
-		!step.Selector.HasRelativeSelector() && !step.Selector.HasNonZeroIndex() {
+		!step.Selector.HasRelativeSelector() && !indexByPosition {
 		// Browser mode: find via CDP and click via CDP
 		if d.isBrowserMode() {
 			return d.tapOnBrowser(step)
@@ -523,7 +531,7 @@ func (d *Driver) tapOnBrowserWith(step *flow.TapOnStep, findOnPage func(flow.Sel
 		if streak.held(err) {
 			if info, uiErr := d.findBrowserUIOnce(step.Selector); uiErr == nil {
 				return d.tapBrowserUI(step, info)
-			} else if checksBySnapshot(step.Selector) {
+			} else if checksBrowserUI(step.Selector) {
 				lastErr = uiErr
 			}
 		}
@@ -967,7 +975,7 @@ func (d *Driver) assertVisibleBrowser(sel flow.Selector, timeoutMs int) *core.Co
 // them; other selectors are the page's alone.
 func (d *Driver) waitVisibleInBrowser(sel flow.Selector, timeoutMs int, onPage func(waitMs int) (bool, error)) *core.CommandResult {
 	desc := sel.DescribeQuoted()
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		seen, err := onPage(timeoutMs)
 		if d.leftBrowser(err) {
 			return nil
@@ -1120,7 +1128,7 @@ func (d *Driver) leftBrowser(pageErr error) bool {
 // reports the browser was left, for the caller to look in the app instead.
 func (d *Driver) waitGoneInBrowser(sel flow.Selector, timeoutMs int, goneFromPage func(waitMs int) (gone, left bool)) *core.CommandResult {
 	desc := sel.DescribeQuoted()
-	if !checksBySnapshot(sel) {
+	if !checksBrowserUI(sel) {
 		gone, left := goneFromPage(timeoutMs)
 		if left {
 			return nil
@@ -1680,7 +1688,15 @@ func (d *Driver) eraseTextBrowser(chars int) *core.CommandResult {
 	return successResult(fmt.Sprintf("Erased %d characters", chars), nil)
 }
 
-func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
+func (d *Driver) hideKeyboard(step *flow.HideKeyboardStep) *core.CommandResult {
+	strategy := strings.ToLower(strings.TrimSpace(step.Strategy))
+	if strategy == "appium" {
+		// The agent's own hide-keyboard call sends ESC, which can close a
+		// dialog with the keyboard, so it does not stand in for Appium's.
+		msg := `hideKeyboard strategy "appium" is not available on the DeviceLab driver: use back or escape`
+		return errorResult(errors.New(msg), msg)
+	}
+
 	// While the keyboard is shown for the focused window, BACK is taken by the
 	// keyboard and the app never sees it. ESC is not: most keyboards pass it
 	// on, and the app can act on it, closing a dialog for example (#23). So
@@ -1690,7 +1706,26 @@ func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
 	if !d.isKeyboardVisible() {
 		return successResult("Keyboard not visible", nil)
 	}
-	if d.imeServesFocusedWindow() {
+
+	// An explicit strategy sends only that key.
+	switch strategy {
+	case "":
+	case "escape", "esc":
+		return d.hideKeyboardWith("KEYCODE_ESCAPE", d.client.HideKeyboard)
+	case "back":
+		if _, otherApp := d.imeFocus(); otherApp {
+			msg := "BACK key not sent: the keyboard belongs to an app that is not in front, another app has focus and would take the key"
+			return errorResult(errors.New(msg), msg)
+		}
+		return d.hideKeyboardWith("BACK key", func() error {
+			return d.client.PressKeyCode(uiautomator2.KeyCodeBack)
+		})
+	default:
+		msg := fmt.Sprintf("Unknown hideKeyboard strategy: %q (valid: escape/esc, back)", step.Strategy)
+		return errorResult(errors.New(msg), msg)
+	}
+
+	if focused, _ := d.imeFocus(); focused {
 		if err := d.client.PressKeyCode(uiautomator2.KeyCodeBack); err != nil {
 			logger.Warn("[devicelab] hideKeyboard: pressing back failed: %v", err)
 		} else if d.waitKeyboardHidden() {
@@ -1710,41 +1745,81 @@ func (d *Driver) hideKeyboard(_ *flow.HideKeyboardStep) *core.CommandResult {
 	return successResult("Hide keyboard (the keyboard is not the focused app's)", nil)
 }
 
+// hideKeyboardWith sends one key for an explicit strategy, and fails when the
+// keyboard is still shown after it.
+func (d *Driver) hideKeyboardWith(name string, send func() error) *core.CommandResult {
+	err := send()
+	if d.waitKeyboardHidden() {
+		return successResult("Keyboard hidden via "+name, nil)
+	}
+	if err == nil {
+		err = errors.New("the keyboard is still shown")
+	}
+	return errorResult(err, fmt.Sprintf("%s failed to hide keyboard: %v", name, err))
+}
+
 var (
-	imeClientPid = regexp.MustCompile(`mCurClient=ClientState\{[^}]*mPid=(\d+)`)
-	focusWindow  = regexp.MustCompile(`mCurrentFocus=Window\{\S+ u\d+ ([^/\s}]+)`)
+	// Android 14 prints "mPid=4242", Android 13 "pid=4242".
+	imeClientPid = regexp.MustCompile(`mCurClient=ClientState\{[^}]*\b(?:mPid|pid)=(\d+)`)
+	focusWindow  = regexp.MustCompile(`mCurrentFocus=Window\{\S+ u\d+ ([^/\s}]+)(/?)`)
 )
 
-// imeServesFocusedWindow reports whether the shown keyboard belongs to the
-// window that has focus, the one a BACK key goes to: the input method's client
-// process is the focused window's app. Only then does the keyboard take the
-// BACK and the app never see it. Anything unreadable answers false.
-func (d *Driver) imeServesFocusedWindow() bool {
+// imeFocus reports whose window has focus while the keyboard is shown, the one
+// a BACK key goes to. focused: the input method's client process is the
+// focused window's app. Only then does the keyboard take the BACK and the app
+// never see it. otherApp: the focused window is an activity of a different
+// app. Both are false when that cannot be read, or when the focused window's
+// title names no activity, as a popup's does.
+func (d *Driver) imeFocus() (focused, otherApp bool) {
 	if d.device == nil {
-		return false
+		return false, false
 	}
 	ime, err := d.device.Shell("dumpsys input_method")
 	if err != nil || !strings.Contains(ime, "mInputShown=true") {
-		return false
+		return false, false
 	}
 	m := imeClientPid.FindStringSubmatch(ime)
 	if m == nil {
-		return false
+		return false, false
 	}
 	cmdline, err := d.device.Shell("cat /proc/" + m[1] + "/cmdline")
 	if err != nil {
-		return false
+		return false, false
 	}
 	client := strings.TrimRight(strings.TrimSpace(cmdline), "\x00")
 	if i := strings.IndexAny(client, ":\x00"); i >= 0 {
 		client = client[:i] // "com.app:remote" runs in com.app
 	}
-	win, err := d.device.Shell("dumpsys window | grep mCurrentFocus")
-	if err != nil {
-		return false
+	pkg, activity := d.focusedWindow()
+	if client == "" || pkg == "" {
+		return false, false
 	}
-	f := focusWindow.FindStringSubmatch(win)
-	return client != "" && f != nil && f[1] == client
+	return pkg == client, pkg != client && activity
+}
+
+// focusedWindow reads the package of the window that has focus now, and
+// whether its title names an activity ("pkg/Activity"). A plain `dumpsys
+// window` opens with the state saved at the last ANR, whose focus line names
+// the app that hung, so only the sections holding the current state are read:
+// "displays" on Android 10 and later, "windows" before that. Empty when it
+// cannot be read.
+func (d *Driver) focusedWindow() (pkg string, activity bool) {
+	for _, section := range []string{"displays", "windows"} {
+		out, err := d.device.Shell("dumpsys window " + section + " | grep mCurrentFocus")
+		if err != nil {
+			continue
+		}
+		if f := focusWindow.FindStringSubmatch(out); f != nil {
+			return f[1], f[2] == "/"
+		}
+	}
+	return "", false
+}
+
+// focusedWindowPackage is focusedWindow's package alone.
+func (d *Driver) focusedWindowPackage() string {
+	pkg, _ := d.focusedWindow()
+	return pkg
 }
 
 // waitKeyboardHidden waits for the keyboard's close animation (~300ms).
@@ -1920,6 +1995,16 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 	var hanging *core.ElementInfo
 	hangingScrolls := 0
 
+	// The app the step scrolls in. If that app goes away and the home screen
+	// comes up (a crash, a Back too many), the scrolls would go to the
+	// launcher until the step's time ran out. The front app is only trusted
+	// once it has been read twice: right after a launch or a tap that opens
+	// another app, the one in front is still the previous one.
+	scrollsIn, seenTwice := "", false
+	if d.device != nil {
+		scrollsIn = d.focusedWindowPackage()
+	}
+
 	for i := 0; i < maxScrolls && time.Now().Before(deadline); i++ {
 		wasHanging := hanging
 		hanging = nil
@@ -1993,6 +2078,19 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 			}
 		}
 
+		// An unreadable focus (between two windows) answers "" and is not a change.
+		if d.device != nil && i > 0 {
+			switch now := d.focusedWindowPackage(); {
+			case now == "":
+			case now == scrollsIn:
+				seenTwice = true
+			case seenTwice && now == d.homePackage():
+				return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found: %s left the screen after %d scrolls and the home screen (%s) is in front, so scrolling stopped", scrollsIn, i, now))
+			default:
+				scrollsIn, seenTwice = now, false
+			}
+		}
+
 		scrollErr := error(nil)
 		if container != nil {
 			scrollErr = d.performScrollInRect(direction, *container, step.Engine, 0.3, scrollMs)
@@ -2018,6 +2116,21 @@ func (d *Driver) scrollUntilVisible(step *flow.ScrollUntilVisibleStep) *core.Com
 		return errorResult(fmt.Errorf("element not found"), core.ScrollTimeoutMessage(step.Element.Describe(), direction, timeout))
 	}
 	return errorResult(fmt.Errorf("element not found"), fmt.Sprintf("Element not found after %d scrolls", maxScrolls))
+}
+
+// homePackage names the app that answers the Home key, or "" when it cannot
+// be read. The last line of the answer is "package/activity".
+func (d *Driver) homePackage() string {
+	out, err := d.device.Shell("cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN")
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	pkg, _, ok := strings.Cut(strings.TrimSpace(lines[len(lines)-1]), "/")
+	if !ok {
+		return ""
+	}
+	return pkg
 }
 
 // scrollSurfaceSignature reduces the current page source to a key for
@@ -3673,6 +3786,11 @@ func (d *Driver) waitForAnimationToEnd(step *flow.WaitForAnimationToEndStep) *co
 			fmt.Sprintf("Animation ended (%.1f%% diff, %dms)", res.Diffs[len(res.Diffs)-1]*100, res.Elapsed.Milliseconds()),
 			nil,
 		)
+	}
+	if res.Err != nil {
+		return errorResult(res.Err, fmt.Sprintf(
+			"Timed out after %dms (%d iteration(s)) waiting for screen to become static; screenshots failed: %v",
+			timeoutMs, res.Iterations, res.Err))
 	}
 	return &core.CommandResult{
 		Success: false,
