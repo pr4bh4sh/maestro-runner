@@ -270,6 +270,23 @@ type DragAndDropStep struct {
 	Duration int `yaml:"duration"`
 }
 
+// finish checks a decoded step and fills in its defaults, for YAML and JSON.
+func (s *DragAndDropStep) finish() error {
+	if s.From.IsEmpty() && s.From.Point == "" {
+		return fmt.Errorf("dragAndDrop: from requires a selector or point")
+	}
+	if s.To.IsEmpty() && s.To.Point == "" {
+		return fmt.Errorf("dragAndDrop: to requires a selector or point")
+	}
+	if s.HoldDuration == 0 {
+		s.HoldDuration = 1000
+	}
+	if s.Duration == 0 {
+		s.Duration = 1000
+	}
+	return nil
+}
+
 // Describe returns a human-readable description of the drag step.
 func (s *DragAndDropStep) Describe() string {
 	return "dragAndDrop: " + s.From.DescribeQuoted() + " → " + s.To.DescribeQuoted()

@@ -292,12 +292,14 @@ class MaestroClient:
     def tap_first_match(
         self, selectors: list[dict[str, Any]], *, step: str = ""
     ) -> ExecutionResult:
-        """Try each selector in order; return on the first successful tap."""
+        """Try each selector in order; return on the first successful tap.
+
+        Each entry is a selector such as ``{"text": "OK"}`` or ``{"id": "ok"}``.
+        ``{"selector": ...}`` works too.
+        """
         last_result = None
         for sel in selectors:
-            tap_step = {"type": "tapOn", "optional": True}
-            tap_step.update(sel)
-            result = self.execute_step(tap_step)
+            result = self.execute_step(commands.tap_on_candidate(sel))
             if result.success:
                 logger.info("tap_first_match: matched selector %s (step=%s)", sel, step)
                 return result
@@ -355,6 +357,10 @@ class MaestroClient:
         output: str | None = None,
         label: str | None = None,
     ) -> ExecutionResult:
+        """The REST server rejects this step type: it reads the file on the server machine.
+
+        Use eval_webview_script to send the script inline.
+        """
         return self._exec(
             commands.run_webview_script(file, env=env, output=output, label=label)
         )
@@ -445,6 +451,7 @@ class MaestroClient:
         optional: bool = False,
         label: str | None = None,
     ) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.assert_screenshot(
             path=path, crop_on=crop_on, threshold_percentage=threshold_percentage,
             optional=optional, label=label,
@@ -478,9 +485,11 @@ class MaestroClient:
     # --- AI & scripting ---
 
     def assert_with_ai(self, assertion: str, *, label: str | None = None) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.assert_with_ai(assertion, label=label))
 
     def eval_script(self, script: str, *, label: str | None = None) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.eval_script(script, label=label))
 
     def run_script(
@@ -491,6 +500,7 @@ class MaestroClient:
         env: dict[str, str] | None = None,
         label: str | None = None,
     ) -> ExecutionResult:
+        """The REST server rejects this step type for now, so the call raises MaestroError."""
         return self._exec(commands.run_script(script=script, file=file, env=env, label=label))
 
     def eval_browser_script(

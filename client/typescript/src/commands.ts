@@ -1,6 +1,6 @@
 /** Command builders — produce step JSON for the REST API. */
 
-import type { ElementSelector } from "./models";
+import { ElementSelector } from "./models";
 
 type Step = Record<string, unknown>;
 type SelectorValue = string | Record<string, unknown>;
@@ -54,6 +54,50 @@ export function tapOn(opts: {
   if (opts.optional) step.optional = true;
   if (opts.timeout != null) step.timeout = opts.timeout;
   if (opts.label != null) step.label = opts.label;
+  return step;
+}
+
+/** tapOn fields that sit beside the selector (Go flow.BaseStep and flow.TapOnStep). */
+const TAP_ON_STEP_KEYS = new Set([
+  "type", "optional", "label", "timeout", "platform",
+  "longPress", "repeat", "delay", "duration", "point",
+  "retryTapIfNoChange", "waitUntilVisible", "waitToSettleTimeoutMs",
+]);
+
+/** Copy a selector with every `index`, nested ones too, as a string (Go flow.Selector.Index). */
+function indexAsString(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(indexAsString);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, k === "index" && v != null ? String(v) : indexAsString(v)]),
+  );
+}
+
+/**
+ * Build a tapOn step from one `tapFirstMatch` entry.
+ *
+ * An entry with a `selector` key keeps it, with each `index` as a string.
+ * Otherwise every key that is not a tapOn field, such as `text` or `id`, goes
+ * into the selector.
+ */
+export function tapOnCandidate(candidate: Record<string, unknown>): Step {
+  const step: Step = { type: "tapOn" };
+  if ("selector" in candidate) {
+    Object.assign(step, candidate);
+    step.selector = indexAsString(step.selector);
+  } else {
+    const selector: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(candidate)) {
+      (TAP_ON_STEP_KEYS.has(key) ? step : selector)[key] = value;
+    }
+    if (Object.keys(selector).length > 0) step.selector = indexAsString(selector);
+  }
+  // The iOS drivers report a missed optional tap as success, which would stop
+  // the caller at the first entry. Keep only the shorter optional timeout.
+  delete step.optional;
+  // 7000 is the drivers' default optional-find timeout (OptionalFindTimeout),
+  // so a changed optional budget does not apply here.
+  step.timeout = step.timeout || 7000;
   return step;
 }
 
@@ -218,6 +262,7 @@ export function runWebViewScript(
 function coordOrSelector(
   v: string | { text?: string; id?: string; selector?: ElementSelector },
 ): SelectorValue {
+  if (v instanceof ElementSelector) return v.toDict();
   return typeof v === "string" ? v : selectorValue(v);
 }
 
@@ -318,9 +363,7 @@ export function assertScreenshot(opts: {
 }): Step {
   const step: Step = { type: "assertScreenshot" };
   if (opts.path != null) step.path = opts.path;
-  if (opts.cropOn != null) {
-    step.cropOn = typeof opts.cropOn === "string" ? opts.cropOn : selectorValue(opts.cropOn);
-  }
+  if (opts.cropOn != null) step.cropOn = coordOrSelector(opts.cropOn);
   if (opts.thresholdPercentage != null) step.thresholdPercentage = opts.thresholdPercentage;
   if (opts.optional) step.optional = true;
   if (opts.label != null) step.label = opts.label;
@@ -334,9 +377,7 @@ export function takeScreenshot(opts: {
 }): Step {
   const step: Step = { type: "takeScreenshot" };
   if (opts.path != null) step.path = opts.path;
-  if (opts.cropOn != null) {
-    step.cropOn = typeof opts.cropOn === "string" ? opts.cropOn : selectorValue(opts.cropOn);
-  }
+  if (opts.cropOn != null) step.cropOn = coordOrSelector(opts.cropOn);
   if (opts.label != null) step.label = opts.label;
   return step;
 }

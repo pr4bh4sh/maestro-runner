@@ -254,15 +254,11 @@ func TestUnmarshalStep_SupportedStepTypes(t *testing.T) {
 // server cannot run" from a transport failure.
 func TestUnmarshalStep_UnsupportedStepTypeIsAnError(t *testing.T) {
 	unsupported := []StepType{
-		StepOpenNotifications,
 		StepInputRandomPersonName,
 		StepInputRandomText,
 		StepWaitUntil,
-		StepSetDarkMode,
 		StepAssertDarkMode,
-		StepEvalBrowserScript,
 		StepOpenTab,
-		StepAssertScreenshot,
 		StepStartRecording,
 		StepAddMedia,
 		StepDefineVariables,
@@ -279,6 +275,115 @@ func TestUnmarshalStep_UnsupportedStepTypeIsAnError(t *testing.T) {
 				t.Errorf("error %q should name the unsupported step type %q", err, stepType)
 			}
 		})
+	}
+}
+
+// TestUnmarshalStep_ClientPayloads decodes the JSON that the Python and
+// TypeScript clients build (client/python/maestro_runner/commands.py,
+// client/typescript/src/commands.ts) and compares every field.
+func TestUnmarshalStep_ClientPayloads(t *testing.T) {
+	base := func(st StepType) BaseStep { return BaseStep{StepType: st, StepLabel: "L"} }
+	tests := []struct {
+		payload string
+		want    Step
+	}{
+		{`{"type":"dragAndDrop","from":"Buy milk","to":{"id":"slot-2"},"holdDuration":1500,"duration":800,"label":"L"}`,
+			&DragAndDropStep{BaseStep: base(StepDragAndDrop), From: Selector{Text: "Buy milk"}, To: Selector{ID: "slot-2"}, HoldDuration: 1500, Duration: 800}},
+		{`{"type":"setDarkMode","enabled":true,"label":"L"}`, &SetDarkModeStep{BaseStep: base(StepSetDarkMode), Enabled: true}},
+		{`{"type":"setDarkMode","enabled":false,"label":"L"}`, &SetDarkModeStep{BaseStep: base(StepSetDarkMode)}},
+		{`{"type":"setAirplaneMode","enabled":true,"label":"L"}`, &SetAirplaneModeStep{BaseStep: base(StepSetAirplaneMode), Enabled: true}},
+		{`{"type":"setAirplaneMode","enabled":false,"label":"L"}`, &SetAirplaneModeStep{BaseStep: base(StepSetAirplaneMode)}},
+		{`{"type":"toggleAirplaneMode","label":"L"}`, &ToggleAirplaneModeStep{BaseStep: base(StepToggleAirplaneMode)}},
+		{`{"type":"openNotifications","label":"L"}`, &OpenNotificationsStep{BaseStep: base(StepOpenNotifications)}},
+		{`{"type":"resetPermissions","label":"L"}`, &ResetPermissionsStep{BaseStep: base(StepResetPermissions)}},
+		{`{"type":"evalWebViewScript","script":"return document.title","output":"title","label":"L"}`,
+			&EvalWebViewScriptStep{BaseStep: base(StepEvalWebViewScript), Script: "return document.title", Output: "title"}},
+		{`{"type":"evalBrowserScript","script":"return 1","output":"one","label":"L"}`,
+			&EvalBrowserScriptStep{BaseStep: base(StepEvalBrowserScript), Script: "return 1", Output: "one"}},
+		{`{"type":"switchTab","tabLabel":"docs","label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), TabLabel: "docs"}},
+		{`{"type":"switchTab","index":2,"label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), Index: 2}},
+		{`{"type":"switchTab","url":"*/help","label":"L"}`, &SwitchTabStep{BaseStep: base(StepSwitchTab), URL: "*/help"}},
+		{`{"type":"closeTab","label":"L"}`, &CloseTabStep{BaseStep: base(StepCloseTab)}},
+		{`{"type":"getConsoleLogs","output":"logs","label":"L"}`, &GetConsoleLogsStep{BaseStep: base(StepGetConsoleLogs), Output: "logs"}},
+		{`{"type":"clearConsoleLogs","label":"L"}`, &ClearConsoleLogsStep{BaseStep: base(StepClearConsoleLogs)}},
+		{`{"type":"assertNoJSErrors","label":"L"}`, &AssertNoJSErrorsStep{BaseStep: base(StepAssertNoJSErrors)}},
+		{`{"type":"mockNetwork","url":"*/api/users","method":"GET","response":{"status":503,"headers":{"Retry-After":"1"},"body":"{\"error\":\"down\"}"},"label":"L"}`,
+			&MockNetworkStep{BaseStep: base(StepMockNetwork), URL: "*/api/users", Method: "GET",
+				Response: MockResponseSpec{Status: 503, Headers: map[string]string{"Retry-After": "1"}, Body: `{"error":"down"}`}}},
+		{`{"type":"setNetworkConditions","offline":true,"latency":150.5,"downloadSpeed":500,"uploadSpeed":-1,"label":"L"}`,
+			&SetNetworkConditionsStep{BaseStep: base(StepSetNetworkConditions), Offline: true, Latency: 150.5, DownloadSpeed: 500, UploadSpeed: -1}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.payload, func(t *testing.T) {
+			got, err := UnmarshalStep([]byte(tt.payload))
+			if err != nil {
+				t.Fatalf("UnmarshalStep: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got  %+v\nwant %+v", got, tt.want)
+			}
+		})
+	}
+
+	if _, err := UnmarshalStep([]byte(`{"type":"setDarkMode","enabled":"yes"}`)); err == nil {
+		t.Error("a field of the wrong type should be an error")
+	}
+}
+
+// The same dragAndDrop must decode the same from JSON as from YAML: missing (or
+// zero) durations default to 1000 ms, and both ends are required.
+func TestUnmarshalStep_DragAndDropMatchesYAML(t *testing.T) {
+	for _, body := range []string{
+		`{"from":"Buy milk","to":{"id":"slot-2"}}`,
+		`{"from":"Buy milk","to":{"id":"slot-2"},"holdDuration":0,"duration":0}`,
+		`{"from":"Buy milk","to":{"id":"slot-2"},"holdDuration":1500,"duration":800}`,
+		`{"to":"Done"}`,
+		`{"from":"Buy milk"}`,
+	} {
+		// A JSON object is also a YAML mapping, so both parsers read one body.
+		parsed, yamlErr := Parse([]byte("appId: a\n---\n- dragAndDrop: "+body+"\n"), "flow.yaml")
+		got, jsonErr := UnmarshalStep([]byte(`{"type":"dragAndDrop",` + body[1:]))
+		if (yamlErr == nil) != (jsonErr == nil) {
+			t.Errorf("%s: YAML error %v, JSON error %v", body, yamlErr, jsonErr)
+			continue
+		}
+		if yamlErr != nil {
+			continue
+		}
+		if want := parsed.Steps[0]; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\nJSON %+v\nYAML %+v", body, got, want)
+		}
+	}
+
+	// An empty end, or a point, which selectors in JSON do not carry.
+	for _, from := range []string{`""`, `{}`, `{"point":"50%, 80%"}`} {
+		if step, err := UnmarshalStep([]byte(`{"type":"dragAndDrop","to":"Done","from":` + from + `}`)); err == nil {
+			t.Errorf("from %s decoded to %+v, want an error", from, step)
+		}
+	}
+}
+
+// TestUnmarshalStep_YAMLOnlyStepTypes: the clients can build these four, but
+// only the YAML executor runs them in full, so the server must refuse them
+// rather than report a result the driver did not earn.
+func TestUnmarshalStep_YAMLOnlyStepTypes(t *testing.T) {
+	for _, payload := range []string{
+		`{"type":"runScript","script":"output.a = 1","env":{"A":"1"}}`,
+		`{"type":"evalScript","script":"output.a = 1"}`,
+		`{"type":"assertScreenshot","path":"home","cropOn":"Card","thresholdPercentage":95}`,
+		`{"type":"assertWithAI","assertion":"the cart is empty"}`,
+		`{"type":"runWebViewScript","file":"/etc/hosts"}`,
+	} {
+		step, err := UnmarshalStep([]byte(payload))
+		if err == nil {
+			t.Errorf("%s decoded to %v, want an error", payload, step)
+			continue
+		}
+		name := strings.Split(payload, `"`)[3]
+		if !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "YAML flow") {
+			t.Errorf("error %q should name %s and say it needs a YAML flow", err, name)
+		}
 	}
 }
 
@@ -443,5 +548,31 @@ func TestStepType_JSONRoundTrip(t *testing.T) {
 	}
 	if m["type"] != "tapOn" {
 		t.Errorf("expected type 'tapOn' in JSON, got %v", m["type"])
+	}
+}
+
+// Clients send index as a string. It must select the way the same index does
+// when written in YAML, 0 included.
+func TestUnmarshalStep_IndexMatchesYAML(t *testing.T) {
+	for _, index := range []string{"", "0", "1", "-1", "2.0"} {
+		yamlIndex, jsonIndex := "", ""
+		if index != "" {
+			yamlIndex, jsonIndex = ", index: "+index, `,"index":"`+index+`"`
+		}
+		f, err := Parse([]byte("- tapOn: {text: Schedule"+yamlIndex+"}"), "flow.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, err := UnmarshalStep([]byte(`{"type":"tapOn","selector":{"text":"Schedule"` + jsonIndex + `}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromYAML, fromJSON := f.Steps[0].(*TapOnStep).Selector, step.(*TapOnStep).Selector
+		if !reflect.DeepEqual(fromJSON, fromYAML) {
+			t.Errorf("index %q: JSON selector %+v, YAML selector %+v", index, fromJSON, fromYAML)
+		}
+		if got, want := fromJSON.HasIndex(), index != ""; got != want {
+			t.Errorf("index %q: HasIndex() = %v, want %v", index, got, want)
+		}
 	}
 }

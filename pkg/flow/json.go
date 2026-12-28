@@ -83,6 +83,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepBack:
 		var s BackStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -96,16 +99,25 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepAcceptAlert:
 		var s AcceptAlertStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
 	case StepIsKeyboardVisible:
 		var s IsKeyboardVisibleStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
 	case StepDismissAlert:
 		var s DismissAlertStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -143,6 +155,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepPasteText:
 		var s PasteTextStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -220,6 +235,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepClearKeychain:
 		var s ClearKeychainStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -295,9 +313,62 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 		s.StepType = stepType
 		return &s, nil
 
+	case StepDragAndDrop:
+		var s DragAndDropStep
+		if _, err := decodeInto(data, &s); err != nil {
+			return nil, err
+		}
+		if err := s.finish(); err != nil {
+			return nil, err
+		}
+		return &s, nil
+	case StepSetDarkMode:
+		return decodeInto(data, &SetDarkModeStep{})
+	case StepSetAirplaneMode:
+		return decodeInto(data, &SetAirplaneModeStep{})
+	case StepToggleAirplaneMode:
+		return decodeInto(data, &ToggleAirplaneModeStep{})
+	case StepOpenNotifications:
+		return decodeInto(data, &OpenNotificationsStep{})
+	case StepResetPermissions:
+		return decodeInto(data, &ResetPermissionsStep{})
+	case StepEvalWebViewScript:
+		return decodeInto(data, &EvalWebViewScriptStep{})
+	case StepEvalBrowserScript:
+		return decodeInto(data, &EvalBrowserScriptStep{})
+	case StepSwitchTab:
+		return decodeInto(data, &SwitchTabStep{})
+	case StepCloseTab:
+		return decodeInto(data, &CloseTabStep{})
+	case StepGetConsoleLogs:
+		return decodeInto(data, &GetConsoleLogsStep{})
+	case StepClearConsoleLogs:
+		return decodeInto(data, &ClearConsoleLogsStep{})
+	case StepAssertNoJSErrors:
+		return decodeInto(data, &AssertNoJSErrorsStep{})
+	case StepMockNetwork:
+		return decodeInto(data, &MockNetworkStep{})
+	case StepSetNetworkConditions:
+		return decodeInto(data, &SetNetworkConditionsStep{})
+
+	// Only the YAML executor runs these: drivers have no script engine or AI
+	// check, and pass assertScreenshot without comparing any image.
+	// runWebViewScript reads its file on the server machine, which a network
+	// caller must not be able to name; evalWebViewScript sends a script inline.
+	case StepRunScript, StepEvalScript, StepAssertScreenshot, StepAssertWithAI, StepRunWebViewScript:
+		return nil, fmt.Errorf("unsupported step type: %s (it runs only in a YAML flow)", stepType)
+
 	default:
 		return nil, fmt.Errorf("unsupported step type: %s", stepType)
 	}
+}
+
+// decodeInto fills step from data, StepType included: it is the "type" key.
+func decodeInto(data []byte, step Step) (Step, error) {
+	if err := json.Unmarshal(data, step); err != nil {
+		return nil, err
+	}
+	return step, nil
 }
 
 // MarshalJSON for Selector: if only Text is set, marshal as a plain string.
