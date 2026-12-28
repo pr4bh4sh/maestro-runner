@@ -22,7 +22,7 @@ export class ContactListPage extends BasePage {
     // and a tap there is usually lost (#57).
     await this.client.assertVisible({
       id: "com.google.android.contacts:id/bottom_nav",
-      timeoutMs: 20000,
+      timeoutMs: 10000,
     });
     await this.client.tap({ text: "Create contact|Add contact|New contact" });
     await this.waitForAnimation();

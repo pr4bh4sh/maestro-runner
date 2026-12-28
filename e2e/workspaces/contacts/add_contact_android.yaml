@@ -14,7 +14,7 @@ tags:
 - extendedWaitUntil:
     visible:
       id: "com.google.android.contacts:id/bottom_nav"
-    timeout: 20000
+    timeout: 10000
 - tapOn:
     id: "com.google.android.contacts:id/floating_action_button"
 - waitForAnimationToEnd
