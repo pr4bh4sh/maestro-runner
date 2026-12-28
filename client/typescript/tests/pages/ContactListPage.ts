@@ -18,6 +18,12 @@ export class ContactListPage extends BasePage {
   }
 
   async openCreateContact(): Promise<EditContactPage> {
+    // Contacts shows the button before its bottom bar, lower on the screen,
+    // and a tap there is usually lost (#57).
+    await this.client.assertVisible({
+      id: "com.google.android.contacts:id/bottom_nav",
+      timeoutMs: 20000,
+    });
     await this.client.tap({ text: "Create contact|Add contact|New contact" });
     await this.waitForAnimation();
     return new EditContactPage(this.client);

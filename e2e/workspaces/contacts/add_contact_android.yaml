@@ -9,7 +9,12 @@ tags:
     clearState: true
 - waitForAnimationToEnd
 
-# Open the create-contact form
+# Open the create-contact form. Contacts shows the button before its bottom
+# bar, lower on the screen, and a tap there is usually lost (#57).
+- extendedWaitUntil:
+    visible:
+      id: "com.google.android.contacts:id/bottom_nav"
+    timeout: 20000
 - tapOn:
     id: "com.google.android.contacts:id/floating_action_button"
 - waitForAnimationToEnd
