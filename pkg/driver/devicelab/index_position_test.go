@@ -105,7 +105,9 @@ func TestSortCandidates(t *testing.T) {
 	}
 }
 
-// homeTabs is the #260 screen as YouTube draws it: the app's "Home" tab, a
+// homeTabs is the screen from
+// https://github.com/devicelab-dev/maestro-runner/issues/260
+// as YouTube draws it: the app's "Home" tab, a
 // clickable container described "Home" holding the label "Home", and below
 // it the 3-button navigation bar's Home button (content-desc only), which
 // comes first in the tree. As in Maestro, the container yields to the label
@@ -144,7 +146,8 @@ func (c *indexTapClient) FindAndClickChecked(strategy, selector string, w, h int
 // tapOn with text and a non-zero index taps that match by screen position,
 // counting the label rather than the tab around it, and an index past the
 // matches fails; the agent's find-and-click, which taps
-// its first match, is not used for it (#260).
+// its first match, is not used for it
+// (https://github.com/devicelab-dev/maestro-runner/issues/260).
 func TestTapOnTextIndexCountsByPosition(t *testing.T) {
 	newDriver := func() (*Driver, *indexTapClient) {
 		c := &indexTapClient{splitClient: &splitClient{trackingClient: newTrackingClient(), snapshot: homeTabs, source: homeTabs}}
