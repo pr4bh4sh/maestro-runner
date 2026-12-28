@@ -337,6 +337,7 @@ jobs:
       # repository is public: a failed DeviceLab start logs its adb command,
       # which holds the agent's one-time token, so mask it.
       - name: Collect server logs
+        id: server_logs
         if: always()
         run: |
           mkdir -p server-logs/python server-logs/typescript
@@ -346,7 +347,7 @@ jobs:
           find server-logs -type f -exec sed -i -E 's/-e token [^ "]+/-e token ***/g' {} +
 
       - name: Upload server logs
-        if: always()
+        if: always() && steps.server_logs.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
           name: e2e-android-server-logs-${{ matrix.driver }}
