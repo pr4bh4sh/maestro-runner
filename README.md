@@ -147,6 +147,8 @@ maestro-runner server --port 8080                    # Custom port
 maestro-runner --platform android server             # Pre-select platform
 ```
 
+The server listens on `127.0.0.1` only by default. To accept clients on other machines, pass `--host 0.0.0.0` (or set `MAESTRO_SERVER_HOST`); the server has no authentication, so only do that on a network you trust.
+
 **Endpoints:**
 
 | Method | Path | Description |
@@ -163,11 +165,11 @@ maestro-runner --platform android server             # Pre-select platform
 
 ```bash
 # Create session
-SID=$(curl -s -X POST http://localhost:9999/session \
+SID=$(curl -s -X POST http://127.0.0.1:9999/session \
   -d '{"platformName":"android"}' | jq -r .sessionId)
 
 # Execute a step
-curl -X POST http://localhost:9999/session/$SID/execute \
+curl -X POST http://127.0.0.1:9999/session/$SID/execute \
   -d '{"type":"tapOn","selector":"Login"}'
 ```
 
@@ -193,7 +195,7 @@ maestro-runner server --port 9999
 ```ts
 import { MaestroClient } from "maestro-runner";
 
-const client = new MaestroClient("http://localhost:9999");
+const client = new MaestroClient("http://127.0.0.1:9999");
 await client.createSession({ platformName: "android" });
 try {
   await client.tap({ text: "Login" });
@@ -209,7 +211,7 @@ try {
 ```python
 from maestro_runner import MaestroClient
 
-with MaestroClient("http://localhost:9999",
+with MaestroClient("http://127.0.0.1:9999",
                   capabilities={"platformName": "android"}) as c:
     c.tap(text="Login")
     c.input_text("user@example.com")

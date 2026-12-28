@@ -121,7 +121,7 @@ Environment variables for iOS:
 |----------|---------|-------------|
 | `MAESTRO_PLATFORM` | `ios` | Must be set to `ios` |
 | `MAESTRO_DEVICE_ID` | `E0E08E8A-29CC-4A5C-91D7-9799C245B140` | iOS simulator UDID |
-| `MAESTRO_SERVER_URL` | `http://localhost:9999` | Server URL (default) |
+| `MAESTRO_SERVER_URL` | `http://127.0.0.1:9999` | Server URL (default) |
 | `MAESTRO_RUNNER_BIN` | `../../maestro-runner` | Path to binary (auto-detected) |
 
 ## Step 5: Lint

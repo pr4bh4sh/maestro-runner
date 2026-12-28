@@ -250,6 +250,20 @@ func TestServerCommand_PortFromEnv(t *testing.T) {
 	}
 }
 
+// TestServerCommand_HostDefaultsToLoopback: the server has no auth, so it
+// must not listen on every interface unless asked to.
+func TestServerCommand_HostDefaultsToLoopback(t *testing.T) {
+	for _, f := range serverCommand.Flags {
+		if sf, ok := f.(*cli.StringFlag); ok && sf.Name == "host" {
+			if sf.Value != "127.0.0.1" {
+				t.Errorf("--host default = %q, want 127.0.0.1", sf.Value)
+			}
+			return
+		}
+	}
+	t.Fatal("server command has no --host flag")
+}
+
 // TestServerCommand_ShutdownOnSignal covers the SIGINT/SIGTERM contract from
 // the CLI side: interrupting the process tears the listener down and the
 // command exits cleanly rather than reporting an error.

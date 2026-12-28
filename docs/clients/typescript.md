@@ -45,7 +45,7 @@ maestro-runner --platform android server --port 9999
 ```ts
 import { MaestroClient } from "maestro-runner";
 
-const client = new MaestroClient("http://localhost:9999");
+const client = new MaestroClient("http://127.0.0.1:9999");
 
 // Create a session before executing any steps.
 await client.createSession({ platformName: "android" });
@@ -103,7 +103,7 @@ let client: MaestroClient | undefined;
 
 export async function getClient(): Promise<MaestroClient> {
   if (!client) {
-    client = new MaestroClient(process.env.MAESTRO_SERVER_URL ?? "http://localhost:9999");
+    client = new MaestroClient(process.env.MAESTRO_SERVER_URL ?? "http://127.0.0.1:9999");
     await client.createSession({ platformName: process.env.MAESTRO_PLATFORM ?? "android" });
   }
   return client;
@@ -220,7 +220,7 @@ npm run build      # tsc — emits dist/ with type declarations
 
 | Variable              | Default                    | Description                     |
 | --------------------- | -------------------------- | ------------------------------- |
-| `MAESTRO_SERVER_URL`  | `http://localhost:9999`    | Server URL                      |
+| `MAESTRO_SERVER_URL`  | `http://127.0.0.1:9999`    | Server URL                      |
 | `MAESTRO_PLATFORM`    | `android`                  | Target platform                 |
 | `MAESTRO_RUNNER_BIN`  | `../../maestro-runner`     | Path to maestro-runner binary   |
 

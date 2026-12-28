@@ -17,7 +17,7 @@ from maestro_runner import MaestroClient
 #   maestro-runner server --port 9999
 
 with MaestroClient(
-    "http://localhost:9999",
+    "http://127.0.0.1:9999",
     capabilities={"platformName": "android", "appId": "com.example.app"},
 ) as c:
     c.launch_app("com.example.app")
@@ -71,7 +71,7 @@ Worker `gw0` gets the first device (e.g. `emulator-5554`) on port 9999,
 
 | Variable             | Default                  | Description                        |
 |----------------------|--------------------------|------------------------------------|
-| `MAESTRO_SERVER_URL` | `http://localhost:9999`  | Base URL (port used as starting port in parallel mode) |
+| `MAESTRO_SERVER_URL` | `http://127.0.0.1:9999`  | Base URL (port used as starting port in parallel mode) |
 | `MAESTRO_PLATFORM`   | `android`                | Target platform                    |
 | `MAESTRO_RUNNER_BIN` | `../../maestro-runner`   | Path to the maestro-runner binary  |
 

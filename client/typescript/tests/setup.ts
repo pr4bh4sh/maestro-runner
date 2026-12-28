@@ -7,7 +7,7 @@
  * on a unique port, targeting a specific device via JEST_WORKER_ID.
  *
  * Env vars:
- *   MAESTRO_SERVER_URL   (default: http://localhost:9999)
+ *   MAESTRO_SERVER_URL   (default: http://127.0.0.1:9999)
  *   MAESTRO_PLATFORM     (default: android)
  *   MAESTRO_RUNNER_BIN   (path to binary, auto-detected by default)
  */
@@ -17,7 +17,7 @@ import * as path from "path";
 import * as fs from "fs";
 import { MaestroClient } from "../src";
 
-const BASE_SERVER_URL = process.env.MAESTRO_SERVER_URL ?? "http://localhost:9999";
+const BASE_SERVER_URL = process.env.MAESTRO_SERVER_URL ?? "http://127.0.0.1:9999";
 const PLATFORM = process.env.MAESTRO_PLATFORM ?? "android";
 const EXPLICIT_DEVICE_ID = process.env.MAESTRO_DEVICE_ID;
 const BASE_PORT = parseInt(new URL(BASE_SERVER_URL).port || "9999", 10);

@@ -6,7 +6,7 @@ from maestro_runner.client import MaestroClient
 from maestro_runner.exceptions import MaestroError, SessionError, StepError
 from maestro_runner.models import ElementSelector
 
-BASE = "http://localhost:9999"
+BASE = "http://127.0.0.1:9999"
 SID = "test-session-123"
 
 

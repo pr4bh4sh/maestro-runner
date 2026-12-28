@@ -14,7 +14,7 @@ npm install
 ```ts
 import { MaestroClient } from "maestro-runner";
 
-const client = new MaestroClient("http://localhost:9999");
+const client = new MaestroClient("http://127.0.0.1:9999");
 await client.createSession({ platformName: "android" });
 
 try {
@@ -68,7 +68,7 @@ npm run test:device:ios
 
 | Variable              | Default                    | Description                     |
 | --------------------- | -------------------------- | ------------------------------- |
-| `MAESTRO_SERVER_URL`  | `http://localhost:9999`    | Server URL                      |
+| `MAESTRO_SERVER_URL`  | `http://127.0.0.1:9999`    | Server URL                      |
 | `MAESTRO_PLATFORM`    | `android`                  | Target platform                 |
 | `MAESTRO_RUNNER_BIN`  | `../../maestro-runner`     | Path to maestro-runner binary   |
 

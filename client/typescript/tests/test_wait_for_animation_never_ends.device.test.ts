@@ -21,7 +21,7 @@
  *      If not running, the server is auto-started by the test setup.
  *
  * Override via env vars:
- *   MAESTRO_SERVER_URL   (default: http://localhost:9999)
+ *   MAESTRO_SERVER_URL   (default: http://127.0.0.1:9999)
  *   MAESTRO_PLATFORM     (default: android)
  *   MAESTRO_DEVICE_ID    (recommended for explicit iOS simulator targeting)
  *
