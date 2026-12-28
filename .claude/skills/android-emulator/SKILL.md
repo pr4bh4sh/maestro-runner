@@ -60,15 +60,15 @@ cd ~/.android/avd
 [ -d ci35.avd ] || {
   cp -r Pixel_9a_1.avd ci35.avd && cp Pixel_9a_1.ini ci35.ini
   sed -i '' 's|image.sysdir.1=.*|image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/|' ci35.avd/config.ini
-  sed -i '' -e 's|^AvdId=.*|AvdId=ci35|' -e 's|^avd.ini.displayname=.*|avd.ini.displayname=ci35|' ci35.avd/config.ini
   # The copy carries the source AVD's userdata disk: its installed apps come along too.
   # find, not a glob: zsh aborts the whole command on an unmatched pattern.
   find ci35.avd -maxdepth 1 \( -name '*.img' -o -name '*.qcow2' \) -delete
 }
 [ -f ci35.ini ] || cp Pixel_9a_1.ini ci35.ini
-# The copied ci35.ini still points at the source AVD, so `-avd ci35` would boot that one.
-# Runs every time: it also repairs a ci35.ini made before this line existed.
+# The copied files still name the source AVD, so `-avd ci35` would boot that one.
+# Runs every time: it also repairs a ci35 made before these lines existed.
 sed -i '' -e "s|^path=.*|path=$HOME/.android/avd/ci35.avd|" -e 's|^path.rel=.*|path.rel=avd/ci35.avd|' ci35.ini
+sed -i '' -e 's|^AvdId=.*|AvdId=ci35|' -e 's|^avd.ini.displayname=.*|avd.ini.displayname=ci35|' ci35.avd/config.ini
 ```
 
 `ci35` is reused across runs — if it exists, leave it alone. Re-copying it every time throws away
@@ -81,7 +81,7 @@ otherwise the source AVD's packages make the next `adb install` fail with
 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`.
 
 **Done when:** `emulator -list-avds` lists `ci35`, both `path` lines in `ci35.ini` end in `ci35.avd`,
-and `ci35.avd/config.ini` names the `google_apis` image.
+and `ci35.avd/config.ini` names the `google_apis` image and has `AvdId=ci35`.
 
 ### 3. Start it fresh, with the window open
 
