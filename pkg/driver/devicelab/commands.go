@@ -3719,6 +3719,11 @@ func (d *Driver) waitForAnimationToEnd(step *flow.WaitForAnimationToEndStep) *co
 			nil,
 		)
 	}
+	if res.Err != nil {
+		return errorResult(res.Err, fmt.Sprintf(
+			"Timed out after %dms (%d iteration(s)) waiting for screen to become static; screenshots failed: %v",
+			timeoutMs, res.Iterations, res.Err))
+	}
 	return &core.CommandResult{
 		Success: false,
 		Message: fmt.Sprintf(

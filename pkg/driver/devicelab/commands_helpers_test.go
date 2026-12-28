@@ -1565,6 +1565,9 @@ func TestWaitForAnimationToEnd_ScreenshotError(t *testing.T) {
 	if res.Success {
 		t.Error("waitForAnimationToEnd should fail when screenshot errors")
 	}
+	if !errors.Is(res.Error, client.err) || !strings.Contains(res.Message, "screenshot blocked") {
+		t.Errorf("error %v, message %q; want the capture error in both", res.Error, res.Message)
+	}
 }
 
 // =============================================================================
