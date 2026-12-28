@@ -79,6 +79,52 @@ def tap_on(
     return step
 
 
+# tapOn fields that sit beside the selector (Go flow.BaseStep and flow.TapOnStep).
+_TAP_ON_STEP_KEYS = frozenset({
+    "type", "optional", "label", "timeout", "platform",
+    "longPress", "repeat", "delay", "duration", "point",
+    "retryTapIfNoChange", "waitUntilVisible", "waitToSettleTimeoutMs",
+})
+
+
+def _index_as_string(value: Any) -> Any:
+    """Copy a selector with every ``index``, nested ones too, as a string (Go Selector.Index)."""
+    if isinstance(value, list):
+        return [_index_as_string(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        k: str(v) if k == "index" and v is not None else _index_as_string(v)
+        for k, v in value.items()
+    }
+
+
+def tap_on_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Build a tapOn step from one ``tap_first_match`` entry.
+
+    An entry with a ``selector`` key keeps it, with each ``index`` as a string.
+    Otherwise every key that is not a tapOn field, such as ``text`` or ``id``,
+    goes into the selector.
+    """
+    step: dict[str, Any] = {"type": "tapOn"}
+    if "selector" in candidate:
+        step.update(candidate)
+        step["selector"] = _index_as_string(step["selector"])
+    else:
+        selector: dict[str, Any] = {}
+        for key, value in candidate.items():
+            (step if key in _TAP_ON_STEP_KEYS else selector)[key] = value
+        if selector:
+            step["selector"] = _index_as_string(selector)
+    # The iOS drivers report a missed optional tap as success, which would stop
+    # the caller at the first entry. Keep only the shorter optional timeout.
+    step.pop("optional", None)
+    # 7000 is the drivers' default optional-find timeout (OptionalFindTimeout),
+    # so a changed optional budget does not apply here.
+    step["timeout"] = step.get("timeout") or 7000
+    return step
+
+
 def input_text(text: str, *, label: str | None = None) -> dict[str, Any]:
     step: dict[str, Any] = {"type": "inputText", "text": text}
     if label is not None:

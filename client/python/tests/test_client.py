@@ -413,6 +413,71 @@ class TestTapFirstMatch:
         with pytest.raises(StepError, match="no selectors provided"):
             client.tap_first_match([])
 
+    @pytest.mark.parametrize(
+        ("candidate", "expected"),
+        [
+            ({"text": "OK"}, {"selector": {"text": "OK"}}),
+            ({"id": "ok", "index": 1}, {"selector": {"id": "ok", "index": "1"}}),
+            (
+                {"selector": {"text": "x", "index": 0}},
+                {"selector": {"text": "x", "index": "0"}},
+            ),
+            (
+                {"text": "x", "below": {"text": "y", "index": 1}},
+                {"selector": {"text": "x", "below": {"text": "y", "index": "1"}}},
+            ),
+            (
+                {"text": "x", "containsDescendants": [{"id": "a", "index": 2}, {"text": "b"}]},
+                {
+                    "selector": {
+                        "text": "x",
+                        "containsDescendants": [{"id": "a", "index": "2"}, {"text": "b"}],
+                    }
+                },
+            ),
+            (
+                {"text": "OK", "childOf": {"id": "dialog"}, "timeout": 500, "label": "ok"},
+                {
+                    "selector": {"text": "OK", "childOf": {"id": "dialog"}},
+                    "timeout": 500,
+                    "label": "ok",
+                },
+            ),
+            # Forms that already worked keep their selector.
+            ({"selector": "OK"}, {"selector": "OK"}),
+            (
+                {"selector": {"text": "OK"}, "longPress": True},
+                {"selector": {"text": "OK"}, "longPress": True},
+            ),
+            ({"point": "50%,50%"}, {"point": "50%,50%"}),
+            # iOS drivers report a missed optional tap as success, so it is never sent.
+            (
+                {"selector": "OK", "optional": True, "timeout": 500},
+                {"selector": "OK", "timeout": 500},
+            ),
+        ],
+    )
+    def test_sent_json(self, mock, candidate, expected):
+        client = _make_client(mock)
+        mock.post(f"{BASE}/session/{SID}/execute", json={"success": True})
+        client.tap_first_match([candidate])
+        assert mock.last_request.json() == {"type": "tapOn", "timeout": 7000, **expected}
+
+    def test_failed_first_entry_tries_the_second(self, mock):
+        """Reply as the iOS drivers do: a missed tap succeeds only if it is optional."""
+
+        def reply(request, _context):
+            step = request.json()
+            return {"success": step["selector"] == {"text": "B"} or step.get("optional", False)}
+
+        client = _make_client(mock)
+        execute = mock.post(f"{BASE}/session/{SID}/execute", json=reply)
+        client.tap_first_match([{"text": "A"}, {"text": "B"}])
+        assert [r.json()["selector"] for r in execute.request_history] == [
+            {"text": "A"},
+            {"text": "B"},
+        ]
+
 
 # ── Device queries ───────────────────────────────────────────────────────
 

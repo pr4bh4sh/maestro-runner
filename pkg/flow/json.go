@@ -83,6 +83,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepBack:
 		var s BackStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -96,16 +99,25 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepAcceptAlert:
 		var s AcceptAlertStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
 	case StepIsKeyboardVisible:
 		var s IsKeyboardVisibleStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
 	case StepDismissAlert:
 		var s DismissAlertStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -143,6 +155,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepPasteText:
 		var s PasteTextStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
@@ -220,6 +235,9 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 
 	case StepClearKeychain:
 		var s ClearKeychainStep
+		if err := json.Unmarshal(data, &s); err != nil {
+			return nil, err
+		}
 		s.StepType = stepType
 		return &s, nil
 
