@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
@@ -101,5 +102,32 @@ func TestSortCandidates(t *testing.T) {
 	}
 	if got := SortCandidates(in, "0"); got[0] != top {
 		t.Errorf("index: first = %q, want the top-most one", got[0].Label)
+	}
+}
+
+// A written index 0 is counted by position in the page source; the native
+// find, which returns a match of its own choosing, is not asked.
+func TestIndexZeroSkipsNativeFind(t *testing.T) {
+	var nativeFinds atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/source") {
+			jsonResponse(w, map[string]interface{}{"value": settingsHome})
+			return
+		}
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/element") {
+			nativeFinds.Add(1)
+		}
+		jsonResponse(w, map[string]interface{}{"value": nil})
+	}))
+	defer server.Close()
+	d := createTestDriver(server)
+
+	info, err := d.findElementOnce(flow.Selector{Text: ".+", Index: "0"})
+	if err != nil || info.Text != "Connections" {
+		t.Errorf("index 0 = %+v, %v; want Connections (top-most)", info, err)
+	}
+	if n := nativeFinds.Load(); n != 0 {
+		t.Errorf("index 0 asked the native find %d times", n)
 	}
 }
