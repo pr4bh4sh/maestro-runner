@@ -200,7 +200,10 @@ func (m *webViewManager) connectViaUnixSocket(cdpInfo *core.CDPInfo, cdpType str
 	page := pages[visiblePageIndex(len(pages), func(i int) bool {
 		res, err := pages[i].Timeout(visibilityCheckTimeout).Eval(`() => document.visibilityState`)
 		return err == nil && res.Value.Str() == "visible"
-	})]
+	})].Context(context.Background())
+	// The pages came off a browser copy with the setup timeout, and a page keeps
+	// its browser's context: without the line above, every call on m.page would
+	// fail cdpSetupTimeout after connecting, as in evalPage.
 	// The page calls are bounded per call (a Timeout copy of a page is safe;
 	// only the browser's copy loses its event observable, #149) as well as by
 	// the socket deadline.
@@ -1412,7 +1415,9 @@ func (m *webViewManager) refreshPage() error {
 		return fmt.Errorf("no pages found after refresh")
 	}
 
-	m.page = pages.First()
+	// Rod hands back its cached page, which still has the context of the browser
+	// copy that first listed it, timeout and all.
+	m.page = pages.First().Context(context.Background())
 
 	// Re-inject JS helper into the new page context — but skip it once injection
 	// is known to fail on this page, since re-injecting a big script that keeps

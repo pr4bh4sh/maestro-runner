@@ -193,6 +193,20 @@ func TestWebViewConnect_OutlivesTheSetupDeadline(t *testing.T) {
 			if _, err := evalPage.Timeout(5 * time.Second).Eval(`() => 1`); err != nil {
 				t.Errorf("eval connection after the setup deadline: %v", err)
 			}
+			// The page that finds and scripts use must not keep the setup
+			// deadline either, also once refreshPage has picked it again.
+			if _, err := m.rodPage().Timeout(5 * time.Second).Eval(`() => 1`); err != nil {
+				t.Errorf("page after the setup deadline: %v", err)
+			}
+			if cdpType == "webview" {
+				if err := m.refreshPage(); err != nil {
+					t.Fatalf("refreshPage: %v", err)
+				}
+				time.Sleep(700 * time.Millisecond)
+				if _, err := m.rodPage().Timeout(5 * time.Second).Eval(`() => 1`); err != nil {
+					t.Errorf("page after refreshPage and the setup deadline: %v", err)
+				}
+			}
 
 			m.disconnect()
 			if _, err := browser.Timeout(5 * time.Second).Pages(); err == nil {
