@@ -210,6 +210,11 @@ jobs:
           echo "Using device: $DEVICE"
           adb devices
 
+          # Pixel Launcher can hang while the emulator boots. Its "isn't
+          # responding" dialog then covers every app under test. With this
+          # setting Android kills a hung app instead of showing the dialog.
+          adb shell settings put global hide_error_dialogs 1
+
           # Gboard on API 35 opens as a floating "Write in text fields" toolbar
           # (backspace/tab/emoji down the left edge) instead of a QWERTY layout.
           # It occludes the left of the screen, so taps miss their target, and it
@@ -262,6 +267,16 @@ jobs:
           # Animation test app (needed by all Android drivers)
           adb install -r -g drivers/android/animation-test-app-debug.apk
 
+          # The launcher often hangs before this script starts, and the setting
+          # does not remove a dialog that is already up. This broadcast does: it
+          # force-closes the hung app.
+          adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS
+          echo "Crashes and ANRs before the tests:"
+          adb logcat -d -b events | grep -E 'am_(crash|anr)'
+          # Start clean for the check at the end, with room for the whole run.
+          adb logcat -b events -G 16M
+          adb logcat -b events -c
+
           # --- YAML flow tests ---
           echo "::group::YAML flow tests"
           ./maestro-runner --driver "$MAESTRO_DRIVER" --platform android test --output reports/yaml e2e/workspaces/contacts/add_contact_android.yaml || FAILED=1
@@ -286,6 +301,19 @@ jobs:
           JEST_JUNIT_OUTPUT_DIR=../../reports/typescript JEST_JUNIT_OUTPUT_NAME=junit.xml npx jest tests/test_add_contact.device.test.ts tests/test_wait_for_animation_to_end.device.test.ts tests/test_wait_for_animation_never_ends.device.test.ts tests/test_wait_for_animation_stops_on_click.device.test.ts --runInBand --reporters=default --reporters=jest-junit || FAILED=1
           cd ../..
           echo "::endgroup::"
+
+          # Error dialogs are hidden, so fail explicitly if an app under test
+          # crashed or hung, even when every step passed.
+          echo "Crashes and ANRs during the tests:"
+          if ! adb logcat -d -b events > /tmp/events.txt; then
+            echo "::error::Could not read the event log to check for app crashes"
+            FAILED=1
+          fi
+          grep -E 'am_(crash|anr)' /tmp/events.txt | tee /tmp/app-errors.txt
+          if grep -qE 'am_(crash|anr) *: \[[0-9]+,[0-9]+,(com\.google\.android\.contacts|com\.android\.settings|dev\.maestro\.animationtest)[,:]' /tmp/app-errors.txt; then
+            echo "::error::An app under test crashed or stopped responding"
+            FAILED=1
+          fi
 
           exit $FAILED
           SCRIPT
