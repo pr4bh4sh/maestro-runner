@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/apksim"
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 )
 
@@ -23,6 +24,10 @@ type AndroidDevice struct {
 	driverSocketPath string // Unix socket path for DeviceLab Android Driver (Linux/Mac)
 	driverLocalPort  int    // TCP port for DeviceLab Android Driver (Windows)
 	driverToken      string // per-start token the DeviceLab Android Driver requires
+
+	apksimAgent     *apksimAgent // set on apksim when the agent runs inside the app
+	apksimSpare     *apksimSpare // optional second instance standing by (apksim_spare.go)
+	apksimKeepAgent bool         // the next driver stop leaves the agent running
 }
 
 // DeviceInfo contains basic device information.
@@ -32,6 +37,7 @@ type DeviceInfo struct {
 	SDK        string
 	Brand      string
 	IsEmulator bool
+	IsApksim   bool // an apksim instance, see pkg/apksim
 }
 
 // New creates an AndroidDevice for the given serial.
@@ -452,6 +458,7 @@ func (d *AndroidDevice) Info() (DeviceInfo, error) {
 	// Check if emulator
 	chars, _ := d.Shell("getprop ro.kernel.qemu")
 	info.IsEmulator = strings.TrimSpace(chars) == "1"
+	info.IsApksim = apksim.IsApksim(d)
 
 	return info, nil
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/devicelab-dev/maestro-runner/pkg/apksim"
 	"github.com/devicelab-dev/maestro-runner/pkg/core"
 	"github.com/devicelab-dev/maestro-runner/pkg/device"
 	devicelabdriver "github.com/devicelab-dev/maestro-runner/pkg/driver/devicelab"
@@ -41,7 +42,8 @@ func useAndroidTCPForward(cfg *RunConfig) bool {
 // CreateAndroidDriver creates an Android driver based on cfg.Driver type.
 // Exported for library use.
 func CreateAndroidDriver(cfg *RunConfig) (core.Driver, func(), error) {
-	driverType := strings.ToLower(cfg.Driver)
+	requestedDriver := strings.ToLower(cfg.Driver)
+	driverType := requestedDriver
 	if driverType == "" {
 		// DeviceLab is the default Android driver: on the TestHive suites it
 		// matched UIAutomator2 on pass rate and ran ~1.5-2x faster. Pass
@@ -80,9 +82,17 @@ func CreateAndroidDriver(cfg *RunConfig) (core.Driver, func(), error) {
 	logger.Info("Device info: %s %s, SDK %s, Serial %s, Emulator: %v",
 		info.Brand, info.Model, info.SDK, info.Serial, info.IsEmulator)
 	printSetupSuccess(fmt.Sprintf("Connected to %s %s (SDK %s)", info.Brand, info.Model, info.SDK))
+	if driverType, err = resolveApksimDriver(requestedDriver, driverType, info.IsApksim); err != nil {
+		return nil, nil, err
+	}
 
 	// 2. Check if device is already in use
 	// Do this BEFORE starting servers which would kill the other instance's server
+	var (
+		apksimSock     *apksim.Client // apksim, control-socket driver only
+		apksimInstance string         // apksim, DeviceLab agent inside the app
+		releaseClaim   func()         // apksim only: the driver cleanup's, or ours on failure
+	)
 	switch driverType {
 	case "uiautomator2":
 		socketPath := dev.DefaultSocketPath()
@@ -93,6 +103,22 @@ func CreateAndroidDriver(cfg *RunConfig) (core.Driver, func(), error) {
 				"Hint: Wait for it to finish or use a different device", dev.Serial(), socketPath)
 		}
 	case "devicelab":
+		if info.IsApksim {
+			// The agent runs inside the app and has no socket on the device;
+			// the instance is claimed as for the control-socket driver.
+			if apksimInstance, err = apksim.InstanceFor(dev); err != nil {
+				return nil, nil, err
+			}
+			if releaseClaim, err = claimApksimInstance(dev.Serial(), apksimInstance); err != nil {
+				return nil, nil, err
+			}
+			defer func() {
+				if releaseClaim != nil {
+					releaseClaim()
+				}
+			}()
+			break
+		}
 		socketPath := dev.DeviceLabDriverSocketPath()
 		if device.IsOwnerAlive(socketPath) {
 			return nil, nil, fmt.Errorf("device %s is already in use by DeviceLab driver\n"+
@@ -100,12 +126,32 @@ func CreateAndroidDriver(cfg *RunConfig) (core.Driver, func(), error) {
 				"Socket: %s\n"+
 				"Hint: Wait for it to finish or use a different device", dev.Serial(), socketPath)
 		}
+	case apksimDriverName:
+		instance, err := apksim.InstanceFor(dev)
+		if err != nil {
+			return nil, nil, err
+		}
+		if releaseClaim, err = claimApksimInstance(dev.Serial(), instance); err != nil {
+			return nil, nil, err
+		}
+		apksimSock = apksim.NewClient(instance)
+		defer func() {
+			if releaseClaim != nil {
+				releaseClaim()
+			}
+		}()
 	}
 
 	// 3. Install app if specified
 	if cfg.AppFile != "" && !cfg.NoAppInstall {
 		printSetupStep(fmt.Sprintf("Installing app: %s", cfg.AppFile))
 		logger.Info("Installing app: %s", cfg.AppFile)
+		if apksimSock != nil {
+			stopApksimApp(apksimSock, cfg.AppID)
+		}
+		if apksimInstance != "" {
+			stopApksimApp(apksim.NewClient(apksimInstance), cfg.AppID)
+		}
 		if err := dev.Install(cfg.AppFile); err != nil {
 			logger.Error("App installation failed: %v", err)
 			return nil, nil, fmt.Errorf("install app: %w", err)
@@ -122,18 +168,46 @@ func CreateAndroidDriver(cfg *RunConfig) (core.Driver, func(), error) {
 	case "uiautomator2":
 		driver, cleanup, err = createUIAutomator2Driver(cfg, dev, info)
 	case "devicelab":
+		if apksimInstance != "" {
+			if err = prepareApksimAgent(cfg, dev, apksimInstance); err != nil {
+				return nil, nil, err
+			}
+		}
 		driver, cleanup, err = createDeviceLabDriver(cfg, dev, info)
+		if apksimInstance != "" {
+			if err != nil {
+				dev.StopApksimSpare()
+			} else {
+				inner := cleanup
+				cleanup = func() {
+					inner()
+					dev.StopApksimSpare()
+				}
+			}
+		}
+	case apksimDriverName:
+		driver, cleanup, err = createApksimDriver(cfg, dev, apksimSock, info)
 	case "appium":
 		return createAppiumDriver(cfg)
 	default:
-		return nil, nil, fmt.Errorf("unsupported driver: %s (use uiautomator2, devicelab, or appium)", driverType)
+		return nil, nil, fmt.Errorf("unsupported driver: %s (use uiautomator2, devicelab, apksim, or appium)", driverType)
 	}
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// 5. Wrap driver with Flutter VM Service fallback (lazy connection)
-	if !cfg.NoFlutterFallback {
+	if releaseClaim != nil {
+		stop, release := cleanup, releaseClaim
+		cleanup = func() {
+			stop()
+			release()
+		}
+		releaseClaim = nil
+	}
+
+	// 5. Wrap driver with Flutter VM Service fallback (lazy connection). Not on
+	// apksim: the fallback forwards a port to the app's VM service.
+	if !cfg.NoFlutterFallback && !info.IsApksim {
 		socketPath := fmt.Sprintf("/tmp/%s-flutter.sock", dev.Serial())
 		fw := flutter.Wrap(driver, nil, dev, cfg.AppID, socketPath)
 		driver = fw
@@ -423,8 +497,9 @@ func autoDetectAndroidDevices(count int) ([]string, error) {
 // createDeviceLabDriver creates a DeviceLab Android Driver (WebSocket-based).
 // Uses the same uiautomator2.Driver but with a WebSocket transport instead of HTTP.
 func createDeviceLabDriver(cfg *RunConfig, dev *device.AndroidDevice, info device.DeviceInfo) (core.Driver, func(), error) {
-	// 1. Check/install DeviceLab driver APKs (always check for updates)
-	if !cfg.NoDriverInstall {
+	// 1. Check/install DeviceLab driver APKs (always check for updates). On
+	// apksim the agent for the app is already installed (prepareApksimAgent).
+	if !cfg.NoDriverInstall && !dev.ApksimInProcess() {
 		apksDir, err := getDriversDir("android")
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to locate drivers directory: %w", err)
@@ -512,6 +587,9 @@ func createDeviceLabDriver(cfg *RunConfig, dev *device.AndroidDevice, info devic
 	settings := map[string]interface{}{"waitForIdleTimeout": cfg.WaitForIdleTimeout}
 	if os.Getenv("MAESTRO_DEVICELAB_SETTLE_DIAG") != "" {
 		settings["settleDiagnostics"] = true
+	}
+	if cfg.ApksimFastIdle && dev.ApksimInProcess() {
+		settings["inAppIdleIgnoresAnimations"] = true
 	}
 	if err := adapter.SetAppiumSettings(settings); err != nil {
 		fmt.Printf("  %s⚠%s Warning: failed to set driver settings: %v\n", color(colorYellow), color(colorReset), err)
