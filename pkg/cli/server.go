@@ -110,6 +110,14 @@ func newSessionDriverFactory(c *cli.Context, create func(*RunConfig) (core.Drive
 		if req.DeviceID != "" {
 			cfg.Devices = []string{req.DeviceID}
 		}
+		// Loaded per session: createAppiumDriver writes into the map.
+		if cfg.CapsFile != "" {
+			caps, err := loadCapabilities(cfg.CapsFile)
+			if err != nil {
+				return nil, nil, err
+			}
+			cfg.Capabilities = caps
+		}
 
 		// CreateWebDriver expands ${...} with the runner's environment. From a
 		// request, that would send the environment to a URL the client chose.

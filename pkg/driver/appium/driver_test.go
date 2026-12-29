@@ -186,6 +186,41 @@ func TestNewDriverAppium(t *testing.T) {
 	}
 }
 
+// UiAutomator2's instrumentation can fail to start on a slow emulator; one
+// retry gets a session.
+func TestNewDriverRetriesInstrumentationFailureOnce(t *testing.T) {
+	for _, tt := range []struct {
+		msg       string
+		wantCalls int
+		wantErr   bool
+	}{
+		{"The instrumentation process cannot be initialized within 30000ms timeout", 2, false},
+		{"Could not find a connected Android device", 1, true},
+	} {
+		calls := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/session" {
+				writeJSON(w, map[string]interface{}{"value": nil})
+				return
+			}
+			calls++
+			if calls == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				writeJSON(w, map[string]interface{}{"value": map[string]interface{}{
+					"error": "session not created", "message": tt.msg,
+				}})
+				return
+			}
+			writeJSON(w, map[string]interface{}{"value": map[string]interface{}{"sessionId": "s2"}})
+		}))
+		_, err := NewDriver(server.URL, map[string]interface{}{"platformName": "Android"})
+		server.Close()
+		if calls != tt.wantCalls || (err != nil) != tt.wantErr {
+			t.Errorf("%q: %d calls, err %v; want %d calls, error %v", tt.msg, calls, err, tt.wantCalls, tt.wantErr)
+		}
+	}
+}
+
 // TestExecuteTapOn tests tap on element
 func TestExecuteAppiumTapOn(t *testing.T) {
 	server := mockAppiumServerForDriver()

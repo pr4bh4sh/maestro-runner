@@ -114,6 +114,10 @@ jobs:
     env:
       MAESTRO_DRIVER: ${{ matrix.driver }}
       APPIUM_URL: ${{ matrix.driver == 'appium' && 'http://localhost:4723' || '' }}
+      # The hosted emulator can take over 30 s (Appium's default) to start the
+      # UiAutomator2 instrumentation. Read by the YAML runs and by the server
+      # the Python/TS tests start; absolute since those tests cd into client/.
+      APPIUM_CAPS: ${{ matrix.driver == 'appium' && format('{0}/e2e/appium-caps.json', github.workspace) || '' }}
 
     steps:
       - name: Checkout code

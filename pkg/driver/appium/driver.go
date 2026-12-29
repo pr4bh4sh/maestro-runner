@@ -44,7 +44,14 @@ func NewDriver(serverURL string, capabilities map[string]interface{}) (*Driver, 
 
 	client := NewClient(serverURL)
 
-	if err := client.Connect(capabilities); err != nil {
+	err := client.Connect(capabilities)
+	// UiAutomator2's instrumentation sometimes fails to start or dies during
+	// session creation on slow emulators; a second attempt usually succeeds.
+	if err != nil && strings.Contains(err.Error(), "instrumentation process") {
+		logger.Warn("Appium session creation failed, retrying once: %v", err)
+		err = client.Connect(capabilities)
+	}
+	if err != nil {
 		return nil, err
 	}
 

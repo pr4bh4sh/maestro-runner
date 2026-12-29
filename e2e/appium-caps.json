@@ -1,0 +1,5 @@
+{
+  "appium:uiautomator2ServerLaunchTimeout": 120000,
+  "appium:uiautomator2ServerInstallTimeout": 120000,
+  "appium:adbExecTimeout": 60000
+}
