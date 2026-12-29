@@ -169,3 +169,18 @@ func TestServerCommand_WebSessionLaunchesTheBrowser(t *testing.T) {
 		t.Errorf("linux session = %d %q, want an unsupported platform error", code, msg)
 	}
 }
+
+// --caps / APPIUM_CAPS reached `test` but not server sessions.
+func TestServerSessionConfig_CapsFile(t *testing.T) {
+	caps := filepath.Join(t.TempDir(), "caps.json")
+	if err := os.WriteFile(caps, []byte(`{"appium:uiautomator2ServerLaunchTimeout":120000}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := openSession(t, server.SessionRequest{PlatformName: "android", Driver: "appium"}, "--caps", caps, "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Capabilities["appium:uiautomator2ServerLaunchTimeout"] != float64(120000) {
+		t.Errorf("Capabilities = %v, want the caps file's", cfg.Capabilities)
+	}
+}
