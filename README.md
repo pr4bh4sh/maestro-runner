@@ -223,6 +223,63 @@ See the [TypeScript tutorial](docs/clients/typescript.md) and
 [Python tutorial](docs/clients/python.md) for full setup, the Page Object Model
 pattern, parallel execution, and the complete method reference.
 
+## Android Without an Emulator (apksim, experimental)
+
+**Credit:** apksim support in maestro-runner began with [@tajchert](https://github.com/tajchert), who built the first
+driver for it ([#322](https://github.com/devicelab-dev/maestro-runner/pull/322)) and wrote the sample app and the benchmark
+used below. Thank you. We built on that work with a DeviceLab driver that runs inside the app, and the spare and
+fast-idle options.
+
+[apksim](docs/apksim.md), part of Google's Android CLI, runs an Android app as an ordinary process on macOS or Linux:
+no emulator to boot, no system image. maestro-runner recognises an apksim device by itself, so the command is the same
+as for a phone or an emulator.
+
+```bash
+ANDROID_CLI_APKSIM=1 android apksim -- adbd --port 5584 --headless --instance apksim-5584 &
+adb connect 127.0.0.1:5584
+maestro-runner --device 127.0.0.1:5584 --app-file app.apk test flows/
+```
+
+| Same 10 flows, same sample app | Time | Measured by |
+|---|---|---|
+| Maestro CLI on an emulator | 114.1 s | [@tajchert](https://github.com/tajchert) |
+| maestro-runner on an emulator | 66.6 s | [@tajchert](https://github.com/tajchert) |
+| maestro-runner on apksim, control-socket driver (`--driver uiautomator2`) | 26.1 s | [@tajchert](https://github.com/tajchert) |
+| maestro-runner on apksim, DeviceLab inside the app (the default) | 16.7 s | us |
+| ... with `--apksim-spare` | 12.6 s | us |
+| ... with `--apksim-fast-idle` | 12.7 s | us |
+| ... with `--apksim-spare` and `--apksim-fast-idle` | **8.7 s** | us |
+
+The first three rows are [@tajchert](https://github.com/tajchert)'s own figures, medians of three runs on their machine, from
+[their benchmark](https://github.com/tajchert/maestro-runner-droidsim#benchmark). The last four are ours, on a different
+Mac, so read the two groups side by side rather than as one exact ratio: that driver took 42 s on our machine. Our four are the flows' own time,
+without the runner's start; the next table has whole-command times. Every flow in
+this suite clears the app's state, which is where the spare helps; a suite that never clears state gains nothing from it.
+`--apksim-fast-idle` is for apps without animated screen transitions.
+
+The same 10 flows with every row measured on one Mac (Apple silicon, medians of three runs, whole-command wall time):
+
+| | Time | Result |
+|---|---|---|
+| Maestro CLI 2.10 on an emulator | 162.4 s | 10 of 10 twice, 9 of 10 once |
+| maestro-runner on an emulator (DeviceLab) | 93.5 s | 10 of 10 |
+| maestro-runner on apksim, control-socket driver | 42.5 s | 10 of 10 |
+| maestro-runner on apksim, DeviceLab inside the app | 17.8 s | 10 of 10 |
+| ... with `--apksim-spare` | 15.3 s | 10 of 10 |
+| ... with `--apksim-fast-idle` | 14.0 s | 10 of 10 |
+| ... with both | **11.5 s** | 10 of 10 |
+
+| | Emulator | apksim |
+|---|---|---|
+| Start | 22.9 s (cold boot) | 0.5 s |
+| Memory in use | 2.3 GB | about 0.55 GB (0.9 GB with the spare, which is a second instance) |
+
+The emulator row for maestro-runner varied a lot between runs (71 s to 150 s); the apksim rows varied by under a second.
+
+An instance holds one app, with no system UI, other apps or Google Play services, and some apps do not start on it.
+Neither driver uses a documented interface, so an Android CLI update can break them. The drivers, the options and the
+limits are in [docs/apksim.md](docs/apksim.md).
+
 ## CI/CD Integration
 
 maestro-runner is built for CI/CD pipelines — single binary, no JVM startup, low memory footprint. Works with GitHub Actions, GitLab CI, Jenkins, CircleCI, and any CI system that supports Android emulators or iOS simulators.
