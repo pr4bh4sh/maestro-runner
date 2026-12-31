@@ -46,8 +46,15 @@ jobs:
               - 'go.sum'
             py-lib:
               - 'client/python/maestro_runner/**'
+              - 'client/python/pyproject.toml'
             ts-lib:
               - 'client/typescript/src/**'
+              # Build, test and lint config decide what the TS jobs produce.
+              - 'client/typescript/package.json'
+              - 'client/typescript/package-lock.json'
+              - 'client/typescript/tsconfig.json'
+              - 'client/typescript/jest.config.js'
+              - 'client/typescript/eslint.config.mjs'
             py-e2e:
               - 'client/python/tests/**'
             ts-e2e:
