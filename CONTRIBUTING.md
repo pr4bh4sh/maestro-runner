@@ -6,6 +6,10 @@ Thank you for your interest in contributing! This document provides guidelines f
 
 Please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
+## Which repository
+
+This repository (`origin`, `pr4bh4sh/maestro-runner`) is a feature fork of [devicelab-dev/maestro-runner](https://github.com/devicelab-dev/maestro-runner) (`upstream`). It merges upstream's `main` regularly and carries extra work on top, such as the REST API server and the Python and TypeScript clients. Open pull requests here against this repository's `main`. The Go module path stays `github.com/devicelab-dev/maestro-runner`, and links in the docs to devicelab-dev point at upstream.
+
 ## Getting Started
 
 See [README.md](README.md) for installation and setup instructions.

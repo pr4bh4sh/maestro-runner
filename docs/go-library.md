@@ -10,7 +10,7 @@ Use this when you are building a service, a test orchestrator, or a tool that ne
 go get github.com/devicelab-dev/maestro-runner
 ```
 
-The module requires Go 1.25 or newer. Running iOS flows still needs the platform toolchain on the host (Xcode and a booted simulator, or a connected device); Android needs the Android SDK platform-tools. That is the same requirement as the CLI — the library does not remove the need for the underlying device tooling, it removes the need for a separate maestro-runner install.
+The module requires Go 1.26 or newer (`go 1.26.0` in `go.mod`). Running iOS flows still needs the platform toolchain on the host (Xcode and a booted simulator, or a connected device); Android needs the Android SDK platform-tools. That is the same requirement as the CLI — the library does not remove the need for the underlying device tooling, it removes the need for a separate maestro-runner install.
 
 ## The short path: one driver, many flows
 
@@ -76,6 +76,8 @@ func main() {
 
 For Appium, set `AppiumURL` and either `CapsFile` or a parsed `Capabilities` map.
 
+Appium through `CreateDriver` works on Android only. On iOS, `CreateDriver` (via `CreateIOSDriver`) does not handle `Driver: "appium"` and starts WebDriverAgent instead; the CLI's `test` command reaches Appium on iOS through its own path, which is not exported.
+
 ## The config
 
 `cli.RunConfig` is the same struct the CLI fills from its flags, so anything the CLI can do is reachable here. The fields you will most often set:
@@ -91,6 +93,12 @@ For Appium, set `AppiumURL` and either `CapsFile` or a parsed `Capabilities` map
 | `IncludeTags`, `ExcludeTags` | filter which flows in a suite run |
 | `WaitForIdleTimeout`, `StepDelay`, `TypingFrequency` | timing knobs |
 | `StartSimulator`, `StartEmulator`, `AutoStartEmulator`, `ShutdownAfter` | boot a device for the run and tear it down after |
+| `WDAURL`, `WDABundleID`, `ReuseWDA`, `LaunchEnv` | WebDriverAgent: attach to a running WDA, custom bundle id, keep WDA between runs, environment for every launch |
+| `AppiumSessionFile`, `NewCommandTimeout` | Appium: publish live session info to a JSON file; `appium:newCommandTimeout` in seconds |
+| `DriverStartTimeout` | driver start timeout in seconds (0 = driver default) |
+| `NoAppInstall`, `NoDriverInstall` | skip installing the app or the on-device driver |
+| `ApksimSpare`, `ApksimFastIdle` | apksim (experimental): keep a spare instance for `clearState`; idle check that does not wait for animations |
+| `AndroidTCPForward` | TCP-to-TCP `adb forward` instead of the Unix-socket forward, for sandboxed hosts |
 
 Set `OutputDir` per flow (as in the example) if you want one report directory per flow; set it once if you want them to share a directory.
 

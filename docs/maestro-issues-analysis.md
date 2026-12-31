@@ -1,3 +1,5 @@
+> **Historical — superseded; reflects state on 2026-01-27.** Several items marked NOT ADDRESSED (visual regression, video recording, `runScript` `require`) have since shipped.
+
 # Top 100 Hot Mobile Issues - maestro-runner Analysis
 
 Sorted by comment count (engagement). Filtered to mobile-only issues.
