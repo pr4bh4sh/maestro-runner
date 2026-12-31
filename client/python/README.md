@@ -112,7 +112,7 @@ c.eval_webview_script("document.title", output="title")
 The REST server still rejects `runScript`, `evalScript`, `assertScreenshot`,
 `assertWithAI` and `runWebViewScript`, so the methods for these five raise `MaestroError`.
 `runWebViewScript` reads its file on the server machine; use `evalWebViewScript` to send
-the script inline.
+the script inline. `assertWithAI` does not run in YAML flows either: no driver runs AI steps.
 
 Every method maps to a server step type; any step not yet wrapped as a typed method can
 still be sent via `c.execute_step({"type": "...", ...})`.

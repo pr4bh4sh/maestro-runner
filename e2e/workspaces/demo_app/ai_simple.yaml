@@ -1,3 +1,5 @@
+# Not run by any suite: no driver implements the AI steps below
+# (assertWithAI, assertNoDefectsWithAI); the parser accepts them only.
 appId: com.example.example
 tags:
     - failing

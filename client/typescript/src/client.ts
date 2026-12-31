@@ -425,7 +425,7 @@ export class MaestroClient {
 
   // --- AI & scripting ---
 
-  /** The REST server rejects this step type for now, so the call throws `MaestroError`. */
+  /** Not supported: the REST server rejects it (`MaestroError`) and no driver runs AI steps. */
   async assertWithAI(assertion: string, label?: string): Promise<ExecutionResult> {
     return this.exec(commands.assertWithAI(assertion, label));
   }

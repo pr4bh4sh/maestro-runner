@@ -113,7 +113,9 @@ Not every YAML command works here. The server accepts:
 - Browser: `evalBrowserScript`, `switchTab`, `closeTab`, `getConsoleLogs`, `clearConsoleLogs`, `assertNoJSErrors`, `mockNetwork`, `setNetworkConditions`
 - Other: `waitForAnimationToEnd`, `takeScreenshot`
 
-`runScript`, `evalScript`, `assertScreenshot`, `assertWithAI` and `runWebViewScript` run only in YAML flows; the server answers them with 400. `runWebViewScript` reads its file on the server machine, so send the script inline with `evalWebViewScript`.
+`runScript`, `evalScript`, `assertScreenshot` and `runWebViewScript` run only in YAML flows; the server answers them with 400. `runWebViewScript` reads its file on the server machine, so send the script inline with `evalWebViewScript`.
+
+`assertWithAI`, `extractTextWithAI` and `assertNoDefectsWithAI` are not supported anywhere. The YAML parser accepts them, but no driver runs them, so they fail in YAML flows too (or are skipped when `optional: true`), and the server answers them with 400.
 
 An accepted step can still fail when the session's driver does not support it. `sleep`, `assertTrue` and `assertCondition` are accepted too, but no driver runs them, so they always fail.
 

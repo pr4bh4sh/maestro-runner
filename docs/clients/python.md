@@ -274,8 +274,7 @@ c.copy_text_from(id="title")
 c.paste_text()
 c.set_clipboard("hello")
 
-# AI & scripting
-c.assert_with_ai("the cart total is under $50")
+# Scripting
 c.eval_script("console.log('hi')")
 c.run_script(file="setup.js", env={"MODE": "test"})
 c.eval_browser_script("window.scrollTo(0, 0)", output="ok")
@@ -305,7 +304,8 @@ c.mock_network(
 
 > The REST server still rejects `run_script`, `eval_script`, `assert_screenshot`,
 > `assert_with_ai` and `run_webview_script` with HTTP 400, so these five methods raise
-> `MaestroError`. These step types run only in YAML flows.
+> `MaestroError`. These step types run only in YAML flows, except `assert_with_ai`:
+> no driver runs AI steps, so it fails in YAML flows too.
 
 Not every server step type has a typed method — but `c.execute_step({"type": "...", ...})`
 forwards any raw step dict to the server, which supports ~90 step types in total.
