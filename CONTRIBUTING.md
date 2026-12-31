@@ -10,6 +10,8 @@ Please read and follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 See [README.md](README.md) for installation and setup instructions.
 
+**Prerequisites:** Go 1.26 or newer (see `go.mod`). `make dev-setup` installs the lint tools `make check` uses.
+
 ```bash
 # Run tests
 make test
@@ -17,6 +19,57 @@ make test
 # Run all checks (lint, vet, test)
 make check
 ```
+
+### Git hooks
+
+`make hooks-install` points `core.hooksPath` at `.githooks/`, enabling:
+
+- `commit-msg`: enforces Conventional Commit titles (see below).
+- `pre-push`: runs unit tests for what the push changes. Go changes run Go tests (minus `pkg/driver/browser/cdp`) plus the Python and TypeScript client unit tests; client-only changes run that client's tests; other changes run nothing. It fails if a needed `client/python/.venv` or `client/typescript/node_modules` is missing; the error prints the install command.
+
+### Makefile targets
+
+| Target | What it does |
+|---|---|
+| `make build` | Build `./maestro-runner` and copy it to `~/.maestro-runner/bin` |
+| `make test` / `make test-race` | Go tests (with `-race`) |
+| `make check` | gofmt, vet, staticcheck, revive, gosec, … and race tests |
+| `make ci` | Same as `check`, with the 80% coverage gate |
+| `make validate FLOW=<path>` | `maestro-runner lint` the given flow file or directory |
+| `make client-test` | Python and TypeScript client unit tests |
+| `make lint-py` | ruff and mypy on the Python client |
+| `make hooks-install` | Enable the git hooks above |
+
+### CI
+
+- `.github/workflows/ci.yml`: gofmt and golangci-lint, then Go tests split into static shards (`cdp`, `s1`–`s3`; every package must be in exactly one shard), plus Python client tests and lint.
+- `.github/workflows/e2e-android.yml`: Android emulator E2E, a matrix over the `uiautomator2`, `devicelab` and `appium` drivers, running the YAML flows in `e2e/workspaces/` and the Python and TypeScript device tests.
+- The animation test APK (`drivers/android/animation-test-app-debug.apk`) is built from `e2e/android-animation-app/` (`./gradlew :app:assembleDebug`).
+
+### Running E2E flows locally
+
+With an emulator booted (the `android-emulator` skill starts the one CI uses):
+
+```bash
+make build
+./maestro-runner --platform android test e2e/workspaces/contacts/add_contact_android.yaml
+adb install -r -g drivers/android/animation-test-app-debug.apk   # for e2e/workspaces/animation
+```
+
+Add `--driver devicelab` or `--driver appium` to match a CI matrix leg.
+
+### Claude Code skills
+
+`.claude/skills/` holds project skills for AI agents:
+
+- `android-emulator`: start the emulator the Android E2E suite expects.
+- `device-integration-testing`: device lock, server auto-start and teardown pitfalls in device tests.
+- `git-commit`: Conventional Commit messages.
+- `go-test-runner`: Go tests, race, coverage and quality checks.
+- `merge-upstream`: merge upstream `devicelab-dev/maestro-runner` main.
+- `pr-origin-only`: open PRs against `origin` only, never upstream.
+- `python-test-runner`: pytest, ruff and mypy for `client/python/`.
+- `typescript-test-runner`: Jest, lint and build for `client/typescript/`.
 
 Tests that need an Android device are skipped unless `MAESTRO_TEST_DEVICE` names it:
 
@@ -31,7 +84,7 @@ Use an emulator that nothing else is using. The tests uninstall and reinstall UI
 ### Reporting Bugs
 
 1. Check existing [issues](https://github.com/devicelab-dev/maestro-runner/issues) to avoid duplicates
-2. Use the bug report template
+2. Use the bug report template (`.github/ISSUE_TEMPLATE/bug_report.md`)
 3. Include:
    - Go version (`go version`)
    - OS and version

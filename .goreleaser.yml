@@ -5,7 +5,7 @@ before:
     - go mod tidy
 
 builds:
-  - main: ./cmd/maestro-runner
+  - main: .
     binary: maestro-runner
     env:
       - CGO_ENABLED=0

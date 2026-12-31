@@ -176,7 +176,7 @@ run:
 	./$(BINARY_NAME) $(ARGS)
 
 validate:
-	./$(BINARY_NAME) validate $(FLOW)
+	./$(BINARY_NAME) lint $(FLOW)
 
 # Python lint targets
 lint-py:
