@@ -14,29 +14,41 @@ How the code is organized and how to extend it.
 
 1. **YAML Parser** (`pkg/flow`) — Parses Maestro flow files into typed step structures
 2. **Executor** (`pkg/executor`) — Orchestrates flow execution, delegates commands to Driver implementations
-3. **Report** (`pkg/report`) — Generates test reports (JSON, HTML)
+3. **Report** (`pkg/report`) — Generates test reports (JSON, HTML, JUnit XML, Allure)
 
 ## Packages
 
 | Package | Purpose |
 |---------|---------|
-| `pkg/cli` | CLI commands and argument parsing |
+| `pkg/cli` | CLI commands and argument parsing; driver selection (`CreateDriver` → `CreateAndroidDriver` / `CreateIOSDriver` / `CreateWebDriver`) |
 | `pkg/config` | Configuration file loading (`config.yaml`) |
-| `pkg/core` | Core types: Driver interface, CommandResult, Status, Artifacts |
+| `pkg/core` | Core types: Driver interface and optional extension interfaces, CommandResult, StepStatus, Artifacts |
 | `pkg/device` | Android device management via ADB |
+| `pkg/emulator` | Android emulator start/stop (`--start-emulator`, `--auto-start-emulator`) |
+| `pkg/simulator` | iOS simulator start/stop, recording and prompts |
+| `pkg/iosinstall` | App install/uninstall on a physical iOS device |
 | `pkg/apksim` | apksim control-socket client, view dump to UIAutomator XML, retargeting of the in-app DeviceLab agent |
+| `pkg/maestro` | WebSocket client for the DeviceLab on-device Android agent |
+| `pkg/driver/devicelab` | DeviceLab driver (Android, default) |
+| `pkg/driver/devicelab_ios` | DeviceLab driver (iOS, default): host side of the prebuilt iOS agent |
+| `pkg/driver/devicelab_ios_legacy` | Previous DeviceLab iOS runner (`--driver devicelab-legacy`) |
 | `pkg/driver/apksim` | apksim driver (Android, experimental): the UIAutomator2 driver over the control socket |
 | `pkg/driver/appium` | Appium driver (Android/iOS, local and cloud) |
 | `pkg/driver/uiautomator2` | UIAutomator2 driver (Android, direct) |
 | `pkg/driver/wda` | WebDriverAgent driver (iOS) |
+| `pkg/driver/browser/cdp` | Browser driver (`--platform web`) over Chrome DevTools Protocol |
 | `pkg/driver/mock` | Mock driver for testing |
+| `pkg/flutter` | Flutter VM Service fallback for element finding |
+| `pkg/cloud` | Cloud device providers (BrowserStack, Sauce Labs, …) and Appium session export |
 | `pkg/executor` | Flow runner — orchestrates step execution and callbacks |
 | `pkg/flow` | Step types, Selectors, YAML and JSON parsing |
 | `pkg/jsengine` | JavaScript evaluation engine (evalScript, assertTrue) |
 | `pkg/server` | REST API server — session-based HTTP bridge to core.Driver |
-| `pkg/report` | JSON and HTML report generation |
+| `pkg/report` | JSON, HTML, JUnit XML and Allure report generation |
 | `pkg/uiautomator2` | UIAutomator2 HTTP protocol client |
 | `pkg/validator` | Pre-execution flow validation and tag filtering |
+| `pkg/logger` | File logger used across packages |
+| `pkg/telemetry` | One anonymous usage event per run |
 
 ## Key Interfaces
 
@@ -53,8 +65,11 @@ type Driver interface {
     GetPlatformInfo() *PlatformInfo
     SetFindTimeout(ms int)
     SetWaitForIdleTimeout(ms int) error
+    SetContext(ctx context.Context)
 }
 ```
+
+A driver can also implement optional interfaces from the same file, which the executor checks with a type assertion: `CDPStateProvider`, `AppLifecycleManager`, `WebViewDetector`, `TypingFrequencyConfigurer`, `SessionEnsurer`, `ScreenRecorder` (`--record`) and `FlowAware`. Wrappers such as the Flutter driver expose the driver inside through `Inner()`; call `core.Unwrap(d)` before such an assertion.
 
 ### Step (`pkg/flow/step.go`)
 
@@ -66,8 +81,13 @@ type Step interface {
     IsOptional() bool
     Label() string
     Describe() string
+    // PlatformGate returns the platform this step is restricted to
+    // ("ios"/"android"/"web", lowercased) or "" to run on all platforms.
+    PlatformGate() string
 }
 ```
+
+`BaseStep` implements all five methods (`PlatformGate()` reads the step's `platform:` key), so a new step type embeds `BaseStep` and usually overrides only `Describe()`.
 
 ## How to Add a New Driver
 
@@ -86,12 +106,16 @@ pkg/driver/mydriver/
 package mydriver
 
 import (
+    "context"
+    "fmt"
+
     "github.com/devicelab-dev/maestro-runner/pkg/core"
     "github.com/devicelab-dev/maestro-runner/pkg/flow"
 )
 
 type Driver struct {
     findTimeout int
+    ctx         context.Context
 }
 
 func (d *Driver) Execute(step flow.Step) *core.CommandResult {
@@ -114,11 +138,12 @@ func (d *Driver) GetState() *core.StateSnapshot      { /* return current state *
 func (d *Driver) GetPlatformInfo() *core.PlatformInfo { /* return platform info */ }
 func (d *Driver) SetFindTimeout(ms int)              { d.findTimeout = ms }
 func (d *Driver) SetWaitForIdleTimeout(ms int) error  { return nil }
+func (d *Driver) SetContext(ctx context.Context)     { d.ctx = ctx } // parent context for find/poll loops
 ```
 
 ### 3. Register the driver
 
-Wire it up in `pkg/cli/test.go` where drivers are selected based on the `--driver` flag.
+`cli.CreateDriver` (`pkg/cli/test.go`) dispatches on the platform to `CreateAndroidDriver` (`pkg/cli/android.go`), `CreateIOSDriver` (`pkg/cli/ios.go`) or `CreateWebDriver` (`pkg/cli/web.go`), and each of those switches on the `--driver` value. Add a case there, and add the name to the `--driver` flag's usage text in `pkg/cli/cli.go`. The `test` command routes `--driver appium` before `CreateDriver` (`executeFlowsWithMode` in `pkg/cli/test.go`); of the platform factories only `CreateAndroidDriver` also accepts `appium`.
 
 ## How to Add a New Step Type
 
@@ -134,8 +159,8 @@ const (
 
 ```go
 type MyNewCommandStep struct {
-    BaseStep `yaml:",inline"`
-    Target   string `yaml:"target"`
+    BaseStep `yaml:",inline" json:",inline"`
+    Target   string `yaml:"target" json:"target,omitempty"`
 }
 
 func (s *MyNewCommandStep) Describe() string {
@@ -145,7 +170,11 @@ func (s *MyNewCommandStep) Describe() string {
 
 ### 3. Add parsing in `pkg/flow/parser.go`
 
-Add a case to `parseStep()` for the new command key.
+Add the new command key to `decodeStep()` (called from `parseStep()`).
+
+### 3b. Add JSON parsing in `pkg/flow/json.go` (REST API)
+
+Give every field a `json:` tag and add a `case StepMyNewCommand:` to `unmarshalStepByType()` (behind `UnmarshalStep`). Without it the step parses from YAML but the REST server (`pkg/server`) answers it with 400 "unsupported step type". Skip this only for steps that must run in YAML flows only.
 
 ### 4. Add driver handling
 
@@ -154,6 +183,7 @@ In each driver's `Execute()` method, add a `case *flow.MyNewCommandStep` branch.
 ### 5. Add tests
 
 - Parser test in `pkg/flow/parser_test.go`
+- JSON test in `pkg/flow/json_test.go` (if you added a `json.go` case)
 - Driver test in `pkg/driver/<driver>/driver_test.go`
 
 ## Result Model
@@ -175,15 +205,19 @@ SuiteResult
 
 ## Status Values
 
+There are two status types. `core.StepStatus` (`pkg/core/status.go`) is what the executor records for a step:
+
 | Status | Meaning |
 |--------|---------|
 | `pending` | Not yet executed |
 | `running` | Currently executing |
 | `passed` | Completed successfully |
 | `failed` | Assertion/expectation failed |
-| `errored` | Unexpected error occurred |
-| `skipped` | Skipped (condition not met) |
-| `warned` | Passed with warnings |
+| `errored` | Unexpected error (infrastructure, timeout, crash) |
+| `skipped` | Skipped (condition not met or previous step failed) |
+| `warned` | Optional step failed (non-blocking) |
+
+`report.Status` (`pkg/report/types.go`) is what the written reports carry, and has only `pending`, `running`, `passed`, `failed` and `skipped`. `errored` and `warned` exist only in `core.StepStatus`; don't expect them in `report.json`.
 
 ## Speed Gate
 

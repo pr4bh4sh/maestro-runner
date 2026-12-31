@@ -1,3 +1,5 @@
+> **Historical — superseded; reflects state on 2026-09-25.** "Upstream has no `pkg/server` or clients" describes upstream then, not this repository.
+
 # Origin-to-Upstream Feature Sync Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

@@ -12,12 +12,14 @@ maestro-runner is a test runner that executes [Maestro](https://maestro.mobile.d
 │   (parser)   │       │  (contract)  │       │  (generator) │
 └──────────────┘       └──────┬───────┘       └──────────────┘
                               │
-              ┌───────────────┼───────────────┐
-              │               │               │
-         UIAutomator2      Appium           WDA
+      ┌──────────────┬────────┼────────┬──────────────┐
+      │              │        │        │              │
+  DeviceLab    UIAutomator2  WDA    Appium      CDP (browser)
 
 All drivers implement the same interface.
 ```
+
+Drivers (`--driver`): `devicelab` (default on Android and iOS), `devicelab-legacy` (previous iOS runner), `uiautomator2`, `wda`, `appium`, and `cdp` for `--platform web`. An [apksim](docs/apksim.md) device (experimental) runs DeviceLab inside the app, or `uiautomator2` from outside.
 
 ### Three independent parts
 
@@ -25,7 +27,7 @@ All drivers implement the same interface.
 
 **2. Driver** (`pkg/core`, `pkg/driver`) — Interface that all backends implement. Adding a new driver means implementing the interface — nothing else changes.
 
-**3. Report** (`pkg/report`) — Consumes execution results and generates reports (JSON, HTML). Changes here don't affect drivers.
+**3. Report** (`pkg/report`) — Consumes execution results and generates reports (JSON, HTML, JUnit XML, Allure). Changes here don't affect drivers.
 
 ### REST API Server
 
@@ -39,9 +41,9 @@ The `server` package (`pkg/server`) provides an alternative entry point. Instead
 │  JSON / HTTP │──────▶│              │       │              │
 │   (server)   │       └──────┬───────┘       └──────────────┘
 └──────────────┘              │
-              ┌───────────────┼───────────────┐
-              │               │               │
-         UIAutomator2      Appium           WDA
+      ┌──────────────┬────────┼────────┬──────────────┐
+      │              │        │        │              │
+  DeviceLab    UIAutomator2  WDA    Appium      CDP (browser)
 ```
 
 ### Impact matrix
@@ -92,15 +94,15 @@ Character-by-character input via `pressKeyCode()`. No Unicode support. Drops and
 |---|---|
 | Hardcoded ports | Dynamic ports, parallel-ready |
 | Hardcoded timeouts | Configurable per-flow and per-command |
-| Character-by-character input | Appium Unicode IME / direct UIAutomator2 |
+| Character-by-character input | On-device DeviceLab agent / Appium Unicode IME / direct UIAutomator2 |
 | No cloud support | BrowserStack, Sauce Labs, LambdaTest, TestingBot via Appium |
 | 1500-line god class | Small, focused components |
 | Tight coupling | Parser, Driver, Report are independent |
 
 ## Design principles
 
-1. **Driver-agnostic** — UIAutomator2, Appium, WDA are equal implementations of the same interface
+1. **Driver-agnostic** — DeviceLab, UIAutomator2, WDA, Appium and CDP are equal implementations of the same interface
 2. **Configurable** — Timeouts, idle waits, and driver settings at every level
-3. **Small components** — No file over a few hundred lines, no god classes
+3. **Small components** — Aim for small, focused files and no god classes (an aspiration: some files, such as `pkg/cli/test.go` and `pkg/driver/devicelab/commands.go`, are still large)
 4. **Independent parts** — Changes in one part don't cascade
 5. **Cloud-native** — First-class support for remote device providers

@@ -1,3 +1,5 @@
+> **Historical — superseded; reflects state on 2026-03-11.** The REST server and Python client it plans have since shipped; see docs/rest-api-server.md.
+
 # Implementation Plan: Maestro-Runner Remote Bindings
 
 ## Goal
