@@ -1,6 +1,6 @@
 # Python Client Tutorial
 
-The Python client wraps the maestro-runner [REST API Server](../README.md#rest-api-server)
+The Python client wraps the maestro-runner [REST API Server](../rest-api-server.md)
 so you can drive Android, iOS, and Web devices from pytest — with the same selectors and
 assertions as YAML flows. It adds first-class parallel execution via `pytest-xdist`,
 where each worker spins up its own server and targets its own device automatically.

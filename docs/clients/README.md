@@ -1,6 +1,6 @@
 # Language Clients
 
-maestro-runner exposes two official clients that wrap the [REST API Server](../README.md#rest-api-server).
+maestro-runner exposes two official clients that wrap the [REST API Server](../rest-api-server.md).
 Both let you write Maestro tests in code instead of YAML — with IDE autocomplete,
 type checking, and the Page Object Model pattern — while reusing the exact same
 drivers, selectors, and assertions as the CLI.
