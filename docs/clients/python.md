@@ -21,7 +21,11 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-The package name is `maestro-runner`; import the client with:
+This installs the client from your checkout of this repository. The Python client is
+**not published to PyPI**: `pip install maestro-runner` from the registry does not give you
+this package. To use it from another project, install it from the checkout path instead
+(`pip install /path/to/maestro-runner/client/python`). The distribution name is
+`maestro-runner` (v0.1.0); import the client with:
 
 ```python
 from maestro_runner import MaestroClient
@@ -51,9 +55,10 @@ with MaestroClient(
     capabilities={"platformName": "android", "appId": "com.example.app"},
 ) as c:
     c.launch_app("com.example.app", clear_state=True)
-    c.tap(text="Login")
-    c.input_text("user@example.com")
-    c.input_text("secret", id="password")
+    c.tap(id="email")                     # focus the field first...
+    c.input_text("user@example.com")      # ...then type into the focused field
+    c.tap(id="password")
+    c.input_text("secret")
     c.tap(text="Sign in")
     c.assert_visible(text="Welcome", timeout_ms=10000)
 
@@ -61,11 +66,19 @@ with MaestroClient(
     print(f"Device: {info.device_name} ({info.platform} {info.os_version})")
 ```
 
-If you don't pass `capabilities`, call `create_session` yourself and `close()` when done:
+`input_text(text, *, label=None)` types into whichever field has focus; it takes no
+selector, so tap the field first.
+
+The session is created only from the `capabilities` argument of `MaestroClient(...)`;
+there is no public `create_session` method. Without capabilities, step calls raise
+`SessionError`. Outside a `with` block, call `close()` yourself:
 
 ```python
-c = MaestroClient("http://127.0.0.1:9999")
-c.create_session({"platformName": "android"})
+c = MaestroClient(
+    "http://127.0.0.1:9999",
+    capabilities={"platformName": "android"},
+    timeout=60.0,  # HTTP timeout per request, in seconds
+)
 try:
     ...
 finally:
@@ -74,25 +87,37 @@ finally:
 
 ## 5. Selectors
 
-`tap`, `long_press`, `assert_visible`, `assert_not_visible`, and `element_exists` take
-keyword arguments for the selector:
+Element methods take keyword-only selector arguments. Each method accepts only the
+arguments marked for it; anything else is a `TypeError`.
 
-| Argument              | Type      | Meaning                                         |
-|-----------------------|-----------|-------------------------------------------------|
-| `text`                | `str`     | Match by visible text                           |
-| `id`                  | `str`     | Match by resource id / accessibility id         |
-| `index`               | `int`     | Disambiguate multiple matches                   |
-| `selector`            | `object`  | A raw `ElementSelector` (`{"text": ..., ...}`)  |
-| `long_press`          | `bool`    | Long-press instead of tap                       |
-| `optional`            | `bool`    | Don't raise if the step fails                   |
-| `timeout_ms`          | `int`     | Per-call timeout for assertions                 |
-| `wait_until_visible`  | `bool`    | Wait for the element before acting              |
-| `enabled`/`checked`/… | `bool`    | State filters for the matched element           |
+| Argument                                   | Type              | `tap` | `long_press` | `assert_visible` / `assert_not_visible` | `element_exists` |
+|--------------------------------------------|-------------------|:-----:|:------------:|:---------------------------------------:|:----------------:|
+| `text`                                     | `str`             |  ✓    |      ✓       |                   ✓                     |        ✓         |
+| `id`                                       | `str`             |  ✓    |      ✓       |                   ✓                     |        ✓         |
+| `selector`                                 | `ElementSelector` |  ✓    |      ✓       |                   ✓                     |                  |
+| `label`                                    | `str`             |  ✓    |      ✓       |                   ✓                     |                  |
+| `index`                                    | `int`             |  ✓    |              |                                         |                  |
+| `enabled` / `checked` / `focused` / `selected` | `bool`        |  ✓    |              |                                         |                  |
+| `long_press`                               | `bool`            |  ✓    |              |                                         |                  |
+| `wait_until_visible`                       | `bool`            |  ✓    |              |                                         |                  |
+| `retry_if_no_change`                       | `bool`            |  ✓    |              |                                         |                  |
+| `optional`                                 | `bool`            |  ✓    |              |                                         |                  |
+| `timeout_ms`                               | `int`             |       |              |                   ✓                     |                  |
+
+- `text` matches visible text; `id` matches the resource id / accessibility id.
+- `selector` must be an `ElementSelector` instance (`from maestro_runner import ElementSelector`),
+  not a plain dict. Use it for fields the keyword arguments don't cover, such as `css`,
+  `traits`, or relative selectors (`below`, `child_of`, ...).
+- `optional=True` returns a failed `ExecutionResult` instead of raising `StepError`.
+- `element_exists` never raises on a missing element; it returns `bool`.
 
 Example:
 
 ```python
+from maestro_runner import ElementSelector
+
 c.tap(id="com.example.app:id/submit", enabled=True)
+c.tap(selector=ElementSelector(text="Item", below=ElementSelector(text="Header")))
 c.assert_visible(text="Saved", timeout_ms=10000)
 ```
 
@@ -121,14 +146,18 @@ class ContactEditPage:
     def __init__(self, client):
         self.client = client
 
+    def _fill(self, field_id, value):
+        self.client.tap(id=field_id)  # input_text types into the focused field
+        self.client.input_text(value)
+
     def set_first_name(self, v):
-        self.client.input_text(v, id="first_name")
+        self._fill("first_name", v)
 
     def set_last_name(self, v):
-        self.client.input_text(v, id="last_name")
+        self._fill("last_name", v)
 
     def set_phone(self, v):
-        self.client.input_text(v, id="phone")
+        self._fill("phone", v)
 
     def save(self):
         self.client.tap(text="Save")

@@ -61,6 +61,8 @@ Pinning it means every machine and every CI job runs the same version with no se
 
 Both give you the same binary. macOS and Linux, arm64 and x64; on Windows, use WSL.
 
+The npm package is only the CLI binary: it exports no `MaestroClient`. The TypeScript and Python [language clients](#language-clients-typescript--python) are not published to npm or PyPI; you build them from a checkout of this repository.
+
 ## First run
 
 ```bash
@@ -185,6 +187,12 @@ Models.
 
 - **[TypeScript client](docs/clients/typescript.md)** — `MaestroClient` for Node.js / Jest / Vitest / Playwright test runners.
 - **[Python client](docs/clients/python.md)** — `MaestroClient` for pytest-based E2E suites, with built-in `pytest-xdist` parallel support.
+
+Both clients are checkout-only: they are not published to npm or PyPI, and
+`npm install maestro-runner` installs the CLI binary, not the TypeScript client. Build
+the TypeScript client with `npm install && npm run build` in `client/typescript`, or
+install the Python client with `pip install -e .` in `client/python`; the tutorials
+cover both.
 
 Both clients talk to the server started with `maestro-runner server`, so the only
 prerequisite is a running server:
