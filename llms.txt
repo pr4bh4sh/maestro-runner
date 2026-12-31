@@ -10,6 +10,15 @@ It runs the same Maestro YAML flow files with no migration — swap the binary, 
 - Built by: DeviceLab (https://devicelab.dev)
 - License: Apache 2.0
 
+## About this fork
+
+This repository (https://github.com/pr4bh4sh/maestro-runner) is a fork of devicelab-dev/maestro-runner.
+It has no Ollama or other LLM integration. Over upstream it adds:
+- A REST API server: `maestro-runner server` (docs/rest-api-server.md)
+- Python and TypeScript clients for that server (client/python, client/typescript; docs/clients/)
+- An Android E2E CI workflow (.github/workflows/e2e-android.yml)
+- Driver fixes (UIAutomator2, WDA, DeviceLab drivers)
+
 ## What problem it solves
 
 Maestro CLI runs on the JVM. This causes:
