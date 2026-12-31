@@ -1,6 +1,6 @@
 # TypeScript Client Tutorial
 
-The TypeScript client wraps the maestro-runner [REST API Server](../README.md#rest-api-server)
+The TypeScript client wraps the maestro-runner [REST API Server](../rest-api-server.md)
 so you can drive Android, iOS, and Web devices from Node.js test runners (Jest, Vitest,
 Playwright) using the same selectors and assertions as YAML flows — with full type safety.
 

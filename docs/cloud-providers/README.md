@@ -1,19 +1,22 @@
 # Cloud Provider Integration
 
-maestro-runner automatically detects cloud Appium providers from the `--appium-url` and reports test pass/fail after the run completes.
+Any Appium-compatible cloud (Sauce Labs, TestingBot, BrowserStack, LambdaTest, …) runs flows through the generic Appium driver: pass `--driver appium --appium-url <hub> --caps <caps.json>`.
 
-## Supported providers
+On top of that, maestro-runner can detect a provider from `--appium-url` and report pass/fail back to its dashboard. **Only Sauce Labs has automatic result reporting today.** TestingBot, BrowserStack and LambdaTest run tests fine but their dashboards are not updated with the result.
 
-- [TestingBot](testingbot.md)
-- [Sauce Labs](saucelabs.md)
+## Provider guides
+
+- [Sauce Labs](saucelabs.md) — runs and result reporting
+- [TestingBot](testingbot.md) — runs only, no result reporting
 
 ## How it works
 
 1. **Detect** — after `--appium-url` is parsed, each registered provider checks if the URL matches (e.g., contains "saucelabs")
 2. **Extract metadata** — after the Appium session is created, the provider reads session capabilities and stores provider-specific data (job IDs, session type, etc.) in a `map[string]string`
-3. **Report result** — after all flows and reports complete, the provider receives the full test result and reports pass/fail to the cloud API
+3. **Per-run and per-flow hooks** — `OnRunStart` fires once before the first flow, `OnFlowStart` / `OnFlowEnd` around each flow
+4. **Report result** — after all flows and reports complete, the provider receives the full test result and reports pass/fail to the cloud API
 
-No extra flags needed — detection and reporting happen automatically.
+No extra flags needed — detection and reporting happen automatically for a registered provider.
 
 ## Adding a new provider
 
@@ -36,11 +39,21 @@ type Provider interface {
     // Read what you need from sessionID and caps, write to meta.
     ExtractMeta(sessionID string, caps map[string]interface{}, meta map[string]string)
 
+    // OnRunStart fires once, after ExtractMeta and before the first flow.
+    OnRunStart(meta map[string]string, totalFlows int) error
+
+    // OnFlowStart fires before each flow.
+    OnFlowStart(meta map[string]string, flowIdx, totalFlows int, name, file string) error
+
+    // OnFlowEnd fires after each flow (pass, fail, or skip).
+    OnFlowEnd(meta map[string]string, result *FlowResult) error
+
     // ReportResult is called once after all flows and reports complete.
-    // Use meta for provider-specific data, result for test outcome.
     ReportResult(appiumURL string, meta map[string]string, result *TestResult) error
 }
 ```
+
+Errors from the hooks are logged as warnings and never abort the run. Providers that only need a final pass/fail can return `nil` from `OnRunStart`, `OnFlowStart` and `OnFlowEnd`. The authoritative definition is `pkg/cloud/provider.go`.
 
 ### 3. Register via init()
 
