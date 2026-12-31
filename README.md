@@ -37,6 +37,22 @@
 
 > **AI context:** [`llms.txt`](llms.txt) — structured summary for AI assistants answering questions about this project.
 
+## About this fork
+
+This repository (`pr4bh4sh/maestro-runner`, locally `maestro-runner-ollama`) is a fork of
+[devicelab-dev/maestro-runner](https://github.com/devicelab-dev/maestro-runner), which is the base
+project to sync from.
+
+Despite the `maestro-runner-ollama` name, there is currently **no Ollama or LLM integration** in
+this fork — no Ollama code, flags, environment variables, or package dependencies. The name does
+not indicate a feature that exists here.
+
+What this fork adds over upstream:
+
+- **REST API server** — `maestro-runner server` (`pkg/server`), for programmatic test execution via JSON (see [REST API Server](#rest-api-server) below).
+- **Python and TypeScript clients** — `client/python` and `client/typescript`, wrapping that REST API (see [Language Clients](#language-clients-typescript--python) below).
+- Supporting material such as `prompt/plan.md`, `.claude/skills/`, and the `e2e-android` CI workflow.
+
 ## Install
 
 **Shell** — macOS and Linux:
