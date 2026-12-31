@@ -351,12 +351,17 @@ func unmarshalStepByType(stepType StepType, data []byte) (Step, error) {
 	case StepSetNetworkConditions:
 		return decodeInto(data, &SetNetworkConditionsStep{})
 
-	// Only the YAML executor runs these: drivers have no script engine or AI
-	// check, and pass assertScreenshot without comparing any image.
+	// Only the YAML executor runs these: drivers have no script engine, and
+	// pass assertScreenshot without comparing any image.
 	// runWebViewScript reads its file on the server machine, which a network
 	// caller must not be able to name; evalWebViewScript sends a script inline.
-	case StepRunScript, StepEvalScript, StepAssertScreenshot, StepAssertWithAI, StepRunWebViewScript:
+	case StepRunScript, StepEvalScript, StepAssertScreenshot, StepRunWebViewScript:
 		return nil, fmt.Errorf("unsupported step type: %s (it runs only in a YAML flow)", stepType)
+
+	// The AI steps parse, but no driver or executor runs them, in YAML flows
+	// either. extractTextWithAI and assertNoDefectsWithAI fall to default.
+	case StepAssertWithAI:
+		return nil, fmt.Errorf("unsupported step type: %s (no driver runs AI steps)", stepType)
 
 	default:
 		return nil, fmt.Errorf("unsupported step type: %s", stepType)

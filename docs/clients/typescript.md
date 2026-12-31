@@ -286,8 +286,7 @@ await client.copyTextFrom({ id: "title" });
 await client.pasteText();
 await client.setClipboard("hello");
 
-// AI & scripting
-await client.assertWithAI("the cart total is under $50");
+// Scripting
 await client.evalScript("console.log('hi')");
 await client.runScript({ file: "setup.js", env: { MODE: "test" } });
 await client.evalBrowserScript("window.scrollTo(0, 0)", { output: "ok" });
@@ -317,7 +316,8 @@ await client.mockNetwork({
 
 > The REST server still rejects `runScript`, `evalScript`, `assertScreenshot`,
 > `assertWithAI` and `runWebViewScript` with HTTP 400, so these five methods throw
-> `MaestroError`. These step types run only in YAML flows.
+> `MaestroError`. These step types run only in YAML flows, except `assertWithAI`:
+> no driver runs AI steps, so it fails in YAML flows too.
 
 Not every server step type has a typed method — but `executeStep({ type: "...", ... })`
 forwards any raw step dict to the server, which supports ~90 step types in total.

@@ -113,7 +113,7 @@ npm run test:device:ios
 | `copyTextFrom()`      | Copy text from an element to clipboard (`copyTextFrom`) |
 | `pasteText()`         | Paste clipboard text (`pasteText`) |
 | `setClipboard()`      | Set clipboard contents (`setClipboard`) |
-| `assertWithAI()`      | Natural-language assertion via AI (`assertWithAI`) |
+| `assertWithAI()`      | Not supported: no driver runs AI steps (`assertWithAI`) |
 | `evalScript()`        | Run an inline JS snippet (`evalScript`) |
 | `runScript()`         | Run a JS file with env vars (`runScript`) |
 | `evalBrowserScript()` | Run JS in a desktop browser (`evalBrowserScript`) |
@@ -135,7 +135,7 @@ npm run test:device:ios
 The REST server still rejects `runScript`, `evalScript`, `assertScreenshot`,
 `assertWithAI` and `runWebViewScript`, so these five methods throw `MaestroError`.
 `runWebViewScript` reads its file on the server machine; use `evalWebViewScript` to send
-the script inline.
+the script inline. `assertWithAI` does not run in YAML flows either: no driver runs AI steps.
 
 Any step type not listed here can still be sent via `executeStep({ type: "...", ... })` —
 the client forwards the raw step dict straight to the server, which supports ~90 step

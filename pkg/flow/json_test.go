@@ -372,7 +372,6 @@ func TestUnmarshalStep_YAMLOnlyStepTypes(t *testing.T) {
 		`{"type":"runScript","script":"output.a = 1","env":{"A":"1"}}`,
 		`{"type":"evalScript","script":"output.a = 1"}`,
 		`{"type":"assertScreenshot","path":"home","cropOn":"Card","thresholdPercentage":95}`,
-		`{"type":"assertWithAI","assertion":"the cart is empty"}`,
 		`{"type":"runWebViewScript","file":"/etc/hosts"}`,
 	} {
 		step, err := UnmarshalStep([]byte(payload))
@@ -384,6 +383,12 @@ func TestUnmarshalStep_YAMLOnlyStepTypes(t *testing.T) {
 		if !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "YAML flow") {
 			t.Errorf("error %q should name %s and say it needs a YAML flow", err, name)
 		}
+	}
+
+	// No driver runs AI steps, so the error must not send callers to YAML.
+	_, err := UnmarshalStep([]byte(`{"type":"assertWithAI","assertion":"the cart is empty"}`))
+	if err == nil || !strings.Contains(err.Error(), "assertWithAI") || strings.Contains(err.Error(), "YAML flow") {
+		t.Errorf("assertWithAI error = %v, want an error naming it without pointing to YAML", err)
 	}
 }
 

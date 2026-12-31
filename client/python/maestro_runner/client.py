@@ -485,7 +485,7 @@ class MaestroClient:
     # --- AI & scripting ---
 
     def assert_with_ai(self, assertion: str, *, label: str | None = None) -> ExecutionResult:
-        """The REST server rejects this step type for now, so the call raises MaestroError."""
+        """Not supported: the REST server rejects it (MaestroError) and no driver runs AI steps."""
         return self._exec(commands.assert_with_ai(assertion, label=label))
 
     def eval_script(self, script: str, *, label: str | None = None) -> ExecutionResult:
