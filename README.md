@@ -329,6 +329,7 @@ maestro-runner test --update-screenshots flows/visual.yaml
 
 ## Requirements
 
+- **Building from source:** Go 1.26 or newer
 - **Android testing:** `adb` (Android SDK Platform-Tools)
 - **iOS testing:** Xcode command-line tools (`xcrun`)
 - **Web/Browser testing:** Chrome or Chromium
