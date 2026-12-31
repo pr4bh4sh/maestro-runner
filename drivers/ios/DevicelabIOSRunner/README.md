@@ -1,6 +1,6 @@
 # devicelab-ios-runner
 
-XCUITest-based iOS automation runner for the `devicelab` driver in [maestro-runner](https://github.com/devicelab-dev/maestro-runner). On-device counterpart to [`devicelab-android-driver`](../devicelab-android-driver).
+XCUITest-based iOS automation runner for the `devicelab` driver in [maestro-runner](https://github.com/devicelab-dev/maestro-runner). On-device counterpart to [`devicelab-android-driver`](../../android/devicelab-android-driver).
 
 ## Goal
 
@@ -12,8 +12,6 @@ Replace `pkg/driver/wda/` in maestro-runner with a self-contained, owned XCUITes
 ## Status
 
 **Phase 0 — Reference validation.** Building `callstackincubator/agent-device`'s XCUITest runner as a black-box sanity check that the architectural design (XCUITest + `Network.framework` HTTP + JSON command protocol) actually works for our flows before committing to a fresh Swift rewrite.
-
-See [PLAN.md](./PLAN.md).
 
 ## Layout (planned)
 
@@ -33,6 +31,6 @@ Built artifact will be vendored into `maestro-runner` at `drivers/ios/devicelab-
 
 ## References
 
-- Architecture inspiration: [agent-device findings doc](../../temp/test/agent-device/findings-ios-android.md)
+- Architecture inspiration: agent-device findings doc (not in this repository)
 - Cloned agent-device repo (reference only): `/Users/omnarayan/work/temp/test/agent-device/`
 - Android counterpart pattern: `/Users/omnarayan/work/support-tools/devicelab-android-driver`

@@ -223,6 +223,23 @@ jobs:
         working-directory: client/typescript
         run: npm run lint
 
+  # Docs-only PRs otherwise run no job at all. Check relative links and
+  # #anchors only (--offline): external sites would make the job flaky.
+  docs-links:
+    name: Check docs links
+    runs-on: ubuntu-latest
+    needs: [detect-changes]
+    if: ${{ needs.detect-changes.outputs.docs == 'true' || needs.detect-changes.outputs.workflow == 'true' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Check Markdown links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --offline --no-progress --include-fragments --exclude-path node_modules './**/*.md'
+          fail: true
+
   build:
     name: Build
     runs-on: ubuntu-latest
