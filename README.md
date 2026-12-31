@@ -37,6 +37,8 @@
 
 > **AI context:** [`llms.txt`](llms.txt) — structured summary for AI assistants answering questions about this project.
 
+> **About this fork:** [pr4bh4sh/maestro-runner](https://github.com/pr4bh4sh/maestro-runner) is a fork of [devicelab-dev/maestro-runner](https://github.com/devicelab-dev/maestro-runner). It has **no Ollama or other LLM integration**. Over upstream it adds a REST API server (`maestro-runner server`, see [docs/rest-api-server.md](docs/rest-api-server.md)), Python and TypeScript clients ([client/](client/), [docs/clients/](docs/clients/README.md)), an Android E2E CI workflow (`.github/workflows/e2e-android.yml`), and driver fixes.
+
 ## Install
 
 **Shell** — macOS and Linux:
