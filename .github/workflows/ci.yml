@@ -36,6 +36,9 @@ jobs:
               - '**/*.go'
               - 'go.mod'
               - 'go.sum'
+              # Build and release config decide what the Go jobs build.
+              - 'Makefile'
+              - '.goreleaser.yml'
             py-lib:
               - 'client/python/maestro_runner/**'
             ts-lib:
@@ -240,6 +243,14 @@ jobs:
 
       - name: Build
         run: go build -v ./...
+
+      # The release job only runs on v* tags, so check the goreleaser config
+      # here too: a broken build path otherwise surfaces only at release time.
+      - name: Check GoReleaser build
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: latest
+          args: build --snapshot --clean --single-target
 
   release:
     name: Release
