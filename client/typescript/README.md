@@ -71,6 +71,14 @@ npm run test:device:ios
 | `MAESTRO_SERVER_URL`  | `http://127.0.0.1:9999`    | Server URL                      |
 | `MAESTRO_PLATFORM`    | `android`                  | Target platform                 |
 | `MAESTRO_RUNNER_BIN`  | `../../maestro-runner`     | Path to maestro-runner binary   |
+| `MAESTRO_DEVICE_ID`   | unset (Android: `adb devices` by `JEST_WORKER_ID`) | Device for the auto-started server and session |
+| `MAESTRO_DRIVER`      | `uiautomator2`             | `--driver` for the auto-started server |
+
+These are read by the test harness (`tests/setup.ts`), not by the library:
+`MaestroClient` reads no environment variables. `MAESTRO_DRIVER` defaults to
+`uiautomator2`, unlike the CLI, whose Android/iOS default is `devicelab`. Each Jest
+worker auto-starts its server on the `MAESTRO_SERVER_URL` port + `JEST_WORKER_ID` − 1
+when none is answering there, and `teardown()` closes the session and kills that server.
 
 ## API Reference
 
@@ -78,8 +86,13 @@ npm run test:device:ios
 
 | Method                | Description                            |
 | --------------------- | -------------------------------------- |
-| `createSession()`     | Initialize a session                   |
-| `close()`             | Delete the session                     |
+| `createSession(caps)` | `POST /session`; must run before any step |
+| `getSessionId()`      | Current session id, or `undefined`     |
+| `close()`             | Delete the session (errors swallowed)  |
+| `executeStep(step)`   | Send a raw step; returns the result without throwing on `success: false` |
+| `openLink(link, label?)` | Open a URL / deep link (`openLink`) |
+| `waitForAnimationToEnd(sleepMs?, threshold?, label?, timeoutMs?)` | Wait until the screen stops changing (`waitForAnimationToEnd`; server defaults 200 ms, 0.005, 15000 ms). Note `label` comes before `timeoutMs`. |
+| `swipeOn({ text?, id?, direction?, durationMs?, label? })` | Swipe on an element (default `UP`, 400 ms) |
 | `launchApp()`         | Launch an app                          |
 | `stopApp()`           | Stop an app                            |
 | `clearState()`        | Clear app state                        |
@@ -136,6 +149,51 @@ The REST server still rejects `runScript`, `evalScript`, `assertScreenshot`,
 `assertWithAI` and `runWebViewScript`, so these five methods throw `MaestroError`.
 `runWebViewScript` reads its file on the server machine; use `evalWebViewScript` to send
 the script inline. `assertWithAI` does not run in YAML flows either: no driver runs AI steps.
+
+### Constructor
+
+```ts
+new MaestroClient(baseUrl = "http://127.0.0.1:9999", { timeout?: number })
+```
+
+`timeout` is the per-HTTP-request timeout in **milliseconds** (default `60_000`,
+applied with `AbortSignal.timeout`). The options type also has `capabilities`, but the
+constructor ignores it: call `createSession({ platformName, deviceId?, appId?, driver? })`.
+`platformName` is required (`android`/`ios`/`web`/`mock`).
+
+### ElementSelector
+
+```ts
+import { ElementSelector } from "maestro-runner";
+await client.tap({ selector: new ElementSelector({ text: "Delete", below: { text: "Alice" } }) });
+```
+
+| Field | Type |
+|-------|------|
+| `text`, `id`, `css`, `traits` | `string` (`css` is for web) |
+| `index` | `number` (sent as a string) |
+| `enabled`, `checked`, `focused`, `selected` | `boolean` |
+| `childOf`, `below`, `above`, `leftOf`, `rightOf`, `containsChild`, `insideOf` | nested `ElementSelectorInit` |
+
+`toDict()` returns the JSON the server receives.
+
+### Models
+
+| Class | Fields | Factory |
+|-------|--------|---------|
+| `ExecutionResult` | `success`, `message?`, `durationNs`, `element?: ElementInfo`, `data?` | `ExecutionResult.fromDict()` |
+| `ElementInfo` | `id`, `text`, `bounds`, `visible`, `enabled`, `focused`, `checked`, `selected` | `ElementInfo.fromDict()` |
+| `DeviceInfo` | `platform`, `osVersion`, `deviceName`, `deviceId`, `isSimulator`, `screenWidth`, `screenHeight`, `appId` | `DeviceInfo.fromDict()` |
+
+### Errors
+
+All exported from the package root: `import { MaestroError, SessionError, StepError } from "maestro-runner"`.
+
+| Error | Thrown when |
+|-------|-------------|
+| `MaestroError` | Base class; also any non-2xx HTTP response (`.statusCode` holds it). |
+| `SessionError` | `createSession()` fails, or a call is made with no active session. |
+| `StepError` | A typed method's step returns `success: false` and was not `optional`. |
 
 Any step type not listed here can still be sent via `executeStep({ type: "...", ... })` —
 the client forwards the raw step dict straight to the server, which supports ~90 step
