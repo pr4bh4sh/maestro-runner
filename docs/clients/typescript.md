@@ -14,13 +14,34 @@ Source: [`client/typescript`](../../client/typescript).
 
 ## 2. Install
 
+The TypeScript client is **not published to npm**; you build it from a checkout of this
+repository:
+
 ```bash
 cd client/typescript
-npm install
+npm install      # dev dependencies (TypeScript, Jest, ...)
+npm run build    # tsc: emits the compiled client under dist/
 ```
 
-This installs the client and its dev dependencies (Jest, etc.). The package name is
-`maestro-runner`, so you import it as:
+Run `npm run build` before importing the package: nothing under `dist/` exists until you
+build.
+
+> **Known issue:** `package.json` points `main`/`types` at `dist/index.js`, but `tsc`
+> currently emits `dist/src/index.js` (`tsconfig.json` has `rootDir: "."`). Until that is
+> fixed, importing the package by name fails to resolve; import the build output directly
+> instead, e.g. `require("/path/to/maestro-runner/client/typescript/dist/src")`.
+
+> **Not `npm install maestro-runner`.** The `maestro-runner` package on the npm registry
+> is the CLI binary shim (v1.x, from `npm/maestro-runner/`); it exports no `MaestroClient`.
+> This client (`client/typescript`, v0.1.0) has the same package name but is checkout-only.
+
+To use the built client from your own project, install it from the checkout path:
+
+```bash
+npm install /path/to/maestro-runner/client/typescript
+```
+
+Then import it as:
 
 ```ts
 import { MaestroClient } from "maestro-runner";
@@ -52,9 +73,10 @@ await client.createSession({ platformName: "android" });
 
 try {
   await client.launchApp("com.example.app", { clearState: true });
-  await client.tap({ text: "Login" });
-  await client.inputText("user@example.com");
-  await client.inputText("secret", { id: "password" });
+  await client.tap({ id: "email" });            // focus the field first...
+  await client.inputText("user@example.com");   // ...then type into the focused field
+  await client.tap({ id: "password" });
+  await client.inputText("secret");
   await client.tap({ text: "Sign in" });
   await client.assertVisible({ text: "Welcome" });
 } finally {
@@ -66,27 +88,55 @@ try {
 `createSession()` is required before any step. `close()` sends `DELETE /session/{id}`.
 Wrap work in `try/finally` (or a context helper) so the session is always released.
 
+`inputText(text, label?)` types into whichever field has focus; its second argument is a
+step label, not a selector, so tap the field first.
+
+The constructor is `new MaestroClient(baseUrl?, options?)`. `baseUrl` is a string
+(default `http://127.0.0.1:9999`); `options.timeout` is the HTTP timeout per request in
+**milliseconds** (default `60000`). The constructor does not create a session: a
+`capabilities` value in `options` is ignored, so always call `createSession()`. The
+exported `MaestroClientOptions` type also lists `baseUrl`, but the constructor does not
+take an options object as its first argument; pass the URL string.
+
+```ts
+const client = new MaestroClient("http://127.0.0.1:9999", { timeout: 120_000 });
+```
+
 ## 5. Selectors
 
-`tap`, `longPress`, `assertVisible`, `assertNotVisible`, and `elementExists` accept an
-options object with a selector:
+Element methods take an options object. Each method accepts only the fields marked for
+it; any other field is a type error.
 
-| Field                | Type      | Meaning                                         |
-|----------------------|-----------|-------------------------------------------------|
-| `text`               | `string`  | Match by visible text                           |
-| `id`                 | `string`  | Match by resource id / accessibility id         |
-| `index`              | `number`  | Disambiguate multiple matches                   |
-| `selector`           | `object`  | A raw `ElementSelector` (`{ text, id, ... }`)   |
-| `longPress`          | `boolean` | Long-press instead of tap                       |
-| `optional`           | `boolean` | Don't throw if the step fails                   |
-| `timeoutMs`          | `number`  | Per-call timeout for assertions                 |
-| `waitUntilVisible`   | `boolean` | Wait for the element before acting              |
-| `enabled`/`checked`/… | `boolean` | State filters for the matched element           |
+| Field                                      | Type              | `tap` | `longPress` | `assertVisible` / `assertNotVisible` | `elementExists` |
+|--------------------------------------------|-------------------|:-----:|:-----------:|:------------------------------------:|:---------------:|
+| `text`                                     | `string`          |  ✓    |      ✓      |                  ✓                   |        ✓        |
+| `id`                                       | `string`          |  ✓    |      ✓      |                  ✓                   |        ✓        |
+| `selector`                                 | `ElementSelector` |  ✓    |      ✓      |                  ✓                   |                 |
+| `label`                                    | `string`          |  ✓    |      ✓      |                  ✓                   |                 |
+| `index`                                    | `number`          |  ✓    |             |                                      |                 |
+| `enabled` / `checked` / `focused` / `selected` | `boolean`     |  ✓    |             |                                      |                 |
+| `longPress`                                | `boolean`         |  ✓    |             |                                      |                 |
+| `waitUntilVisible`                         | `boolean`         |  ✓    |             |                                      |                 |
+| `retryIfNoChange`                          | `boolean`         |  ✓    |             |                                      |                 |
+| `optional`                                 | `boolean`         |  ✓    |             |                                      |                 |
+| `timeoutMs`                                | `number`          |       |             |                  ✓                   |                 |
+
+- `text` matches visible text; `id` matches the resource id / accessibility id.
+- `selector` must be an `ElementSelector` instance (`new ElementSelector({ ... })`), not a
+  plain object. Use it for fields the options don't cover, such as `css`, `traits`, or
+  relative selectors (`below`, `childOf`, ...).
+- `optional: true` resolves with a failed `ExecutionResult` instead of throwing `StepError`.
+- `elementExists` never throws on a missing element; it resolves to `boolean`.
 
 Example:
 
 ```ts
+import { ElementSelector } from "maestro-runner";
+
 await client.tap({ id: "com.example.app:id/submit", enabled: true });
+await client.tap({
+  selector: new ElementSelector({ text: "Item", below: { text: "Header" } }),
+});
 await client.assertVisible({ text: "Saved", timeoutMs: 10000 });
 ```
 
@@ -140,9 +190,16 @@ export class ContactListPage {
 
 class ContactEditPage {
   constructor(private readonly client: MaestroClient) {}
-  async setFirstName(v: string) { await this.client.inputText(v, { id: "first_name" }); }
-  async setLastName(v: string)  { await this.client.inputText(v, { id: "last_name" }); }
-  async setPhone(v: string)     { await this.client.inputText(v, { id: "phone" }); }
+
+  // inputText types into the focused field, so tap the field first.
+  private async fill(id: string, v: string) {
+    await this.client.tap({ id });
+    await this.client.inputText(v);
+  }
+
+  async setFirstName(v: string) { await this.fill("first_name", v); }
+  async setLastName(v: string)  { await this.fill("last_name", v); }
+  async setPhone(v: string)     { await this.fill("phone", v); }
   async save()                  { await this.client.tap({ text: "Save" }); }
 }
 ```
@@ -204,10 +261,14 @@ npm run test:unit
 npm run test:device:android
 npm run test:device:ios
 
-# Animation-regression device tests.
+# Animation-regression device test. Both scripts run the same file; the platform
+# comes from MAESTRO_PLATFORM (default android), not from the script name.
 npm run test:animation:android
-npm run test:animation:ios
+MAESTRO_PLATFORM=ios MAESTRO_DEVICE_ID=<UDID> npm run test:animation:ios
 ```
+
+`npm test`, `npm run test:device` and `npm run test:e2e` only print which script to use
+and exit 1; run one of the scripts above instead.
 
 Lint and type-check:
 

@@ -73,12 +73,20 @@ Tests use **Jest** with **ts-jest**. Unit tests use the `*.unit.test.ts` suffix,
 # Run unit tests only
 npm run test:unit
 
-# Run E2E/device tests only
-npm run test:e2e
+# Run device tests (live device + maestro-runner server)
+npm run test:device:android
+npm run test:device:ios
+
+# Animation-regression device test: both scripts run the same file, and
+# MAESTRO_PLATFORM (default android) picks the platform
+npm run test:animation:android
+MAESTRO_PLATFORM=ios MAESTRO_DEVICE_ID=<UDID> npm run test:animation:ios
 
 # Run a specific test file
 npx jest tests/test_add_contact.device.test.ts
 ```
+
+`npm test`, `npm run test:device` and `npm run test:e2e` only print which script to use and exit 1.
 
 ### Environment Variables
 
