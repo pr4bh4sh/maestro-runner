@@ -90,7 +90,7 @@ npm run test:device:android
 MAESTRO_PLATFORM=ios MAESTRO_DEVICE_ID=<UDID> npm run test:device:ios
 
 # Specific test file
-npx jest tests/test_add_contact.test.ts
+npx jest tests/test_add_contact.device.test.ts
 
 # Specific test by name pattern
 npx jest -t "should add a contact"

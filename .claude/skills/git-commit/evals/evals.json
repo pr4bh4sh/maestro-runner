@@ -11,7 +11,7 @@
         "Response uses Conventional Commits format: type(scope): summary",
         "Response uses imperative mood in the commit summary (e.g. 'add', 'fix', not 'added', 'fixes')",
         "Response stages files before committing (git add)",
-        "Response does NOT use a heredoc (<<EOF) for the commit message — it writes to a temp file (e.g. /tmp/commit-msg.txt) and uses git commit -F"
+        "Response does NOT use a heredoc (<<EOF) for the commit message — it writes to a per-run temp file (e.g. from mktemp) and uses git commit -F"
       ]
     },
     {
@@ -36,7 +36,7 @@
         "Response stages all changes including new untracked files (git add . or equivalent)",
         "Response uses Conventional Commits format for the message",
         "Response runs git status or diff to understand changes before staging",
-        "Response does NOT use a heredoc (<<EOF) for the commit message — it writes to a temp file (e.g. /tmp/commit-msg.txt) and uses git commit -F"
+        "Response does NOT use a heredoc (<<EOF) for the commit message — it writes to a per-run temp file (e.g. from mktemp) and uses git commit -F"
       ]
     }
   ]

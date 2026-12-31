@@ -104,9 +104,7 @@ git diff --name-only --diff-filter=U
 
 # After manual resolution, stage the fixed files
 git add <file1> <file2> ...
-
-# Or stage all resolved files
-git add .
+# (Not `git add .`: it also stages untracked files such as .env.)
 ```
 
 ### 3. Complete the Merge
@@ -162,15 +160,12 @@ make test                  # all Go tests
 make test-race             # optional: race detector
 make test-coverage-check   # optional: enforce 80% coverage threshold
 
-# 2) TypeScript client unit tests
-cd client/typescript
-npm install                # refresh npm deps if package.json changed upstream
-npm run test:unit
+# 2) TypeScript client unit tests (npm install refreshes deps changed upstream)
+(cd client/typescript && npm install && npm run test:unit)
 
-# 3) Python client unit tests
-cd client/python
-pip install -e ".[dev]"    # refresh Python deps if pyproject.toml changed upstream
-./.venv/bin/python -m pytest tests/test_client.py tests/test_models.py -v
+# 3) Python client unit tests (reinstall into the project venv, not the system Python)
+(cd client/python && ./.venv/bin/pip install -e ".[dev]" && \
+  ./.venv/bin/python -m pytest tests/test_client.py tests/test_models.py -v)
 ```
 
 ## Troubleshooting

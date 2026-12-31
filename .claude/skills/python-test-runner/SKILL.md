@@ -63,7 +63,8 @@ python -m pytest tests/test_client.py tests/test_models.py -n auto -v
 
 ## Step 2: E2E Android Tests
 
-Requires the server to be running first.
+`conftest.py` starts a server when none is reachable; start one by hand only to
+control its port or flags (see "Running a single integration file").
 
 ### 1. Check emulator is attached
 ```sh
